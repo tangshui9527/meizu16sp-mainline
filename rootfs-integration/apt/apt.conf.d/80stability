@@ -1,0 +1,3 @@
+Acquire::Retries "3";
+Acquire::http::Timeout "30";
+APT::Install-Recommends "false";

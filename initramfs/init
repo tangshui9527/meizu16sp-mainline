@@ -1,0 +1,59 @@
+#!/bin/sh
+# Minimal Meizu 16s Pro (m1973) rescue initramfs PID 1
+# Provides immediate USB Gadget serial rescue shell (/dev/ttyGS0 via built-in g_serial)
+# plus optional USB ConfigFS NCM fallback if g_serial did not claim the UDC.
+
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mkdir -p /dev/pts /run /tmp /mnt
+mount -t devpts devpts /dev/pts
+
+echo "=== Meizu 16s Pro (m1973) Mainline Rescue Initramfs ===" > /dev/kmsg 2>/dev/null || true
+
+# Wait up to 15 seconds for /dev/ttyGS0 from built-in g_serial
+i=0
+while [ ! -c /dev/ttyGS0 ] && [ "$i" -lt 30 ]; do
+    sleep 0.5
+    i=$((i + 1))
+done
+
+if [ -c /dev/ttyGS0 ]; then
+    echo "ttyGS0 ready, launching rescue shell" > /dev/kmsg 2>/dev/null || true
+    while true; do
+        printf '\n=== Meizu 16s Pro (m1973) Rescue Shell (/dev/ttyGS0) ===\n' > /dev/ttyGS0
+        printf 'Kernel: %s\n' "$(uname -a)" > /dev/ttyGS0
+        setsid cttyhack /bin/sh </dev/ttyGS0 >/dev/ttyGS0 2>&1
+        sleep 1
+    done
+else
+    # Fallback: bring up ConfigFS ACM+NCM gadget + telnetd on 172.16.42.1
+    mount -t configfs none /sys/kernel/config 2>/dev/null || true
+    G=/sys/kernel/config/usb_gadget/m16sp
+    if [ -d /sys/kernel/config/usb_gadget ] && [ ! -d "$G" ]; then
+        mkdir -p "$G/strings/0x409" "$G/configs/c.1/strings/0x409"
+        echo 0x1d6b > "$G/idVendor"
+        echo 0x0104 > "$G/idProduct"
+        echo "Meizu16sPro-Rescue" > "$G/strings/0x409/product"
+        echo "m1973-rescue" > "$G/strings/0x409/serialnumber"
+        mkdir -p "$G/functions/acm.usb0" "$G/functions/ncm.usb0"
+        echo "02:16:73:00:00:01" > "$G/functions/ncm.usb0/dev_addr"
+        echo "02:16:73:00:00:02" > "$G/functions/ncm.usb0/host_addr"
+        ln -sf "$G/functions/acm.usb0" "$G/configs/c.1/"
+        ln -sf "$G/functions/ncm.usb0" "$G/configs/c.1/"
+        UDC=$(ls /sys/class/udc 2>/dev/null | head -n 1)
+        [ -n "$UDC" ] && echo "$UDC" > "$G/UDC" 2>/dev/null || true
+        sleep 1
+        ifconfig usb0 172.16.42.1 netmask 255.255.0.0 up 2>/dev/null || true
+        udhcpd /etc/udhcpd.conf 2>/dev/null || true
+        telnetd -l /bin/sh -b 172.16.42.1 2>/dev/null || true
+    fi
+    while true; do
+        if [ -c /dev/ttyGS0 ]; then
+            setsid cttyhack /bin/sh </dev/ttyGS0 >/dev/ttyGS0 2>&1
+        fi
+        sleep 2
+    done
+fi

@@ -1,0 +1,12 @@
+[Unit]
+Description=Meizu 16s Pro Captive Portal Wi-Fi Setup Backend (127.0.0.1:8089)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/m16sp-wifi-portal
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

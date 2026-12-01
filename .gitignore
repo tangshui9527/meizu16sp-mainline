@@ -1,0 +1,14 @@
+out/
+build/
+*.img
+*.simg
+*.dtb
+*.tar.gz
+*.cpio.gz
+*.o
+m16sp-cam-snap
+.DS_Store
+*.swp
+local-secrets/
+stock-backups/
+vendor-firmware-local/

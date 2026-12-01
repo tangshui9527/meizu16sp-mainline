@@ -1,0 +1,2 @@
+# Force UFS 3.0 SCSI disks to use UNMAP instead of unsupported WRITE SAME(16)
+ACTION=="add|change", SUBSYSTEM=="scsi_disk", KERNELS=="*ufshc*", ATTR{provisioning_mode}="unmap"

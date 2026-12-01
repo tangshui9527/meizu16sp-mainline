@@ -1,0 +1,12 @@
+[Unit]
+Description=Meizu 16s Pro WCN3998 Bluetooth Deterministic MAC Init
+After=bluetooth.service remoteproc-mss.service
+Wants=bluetooth.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/m16sp-init-bt.sh
+
+[Install]
+WantedBy=multi-user.target bluetooth.target

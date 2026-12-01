@@ -1,0 +1,302 @@
+From 279dc735386ca5e0ae7563a98b08e965cb20ba1d Mon Sep 17 00:00:00 2001
+From: Meizu 16s Pro Mainline <m16sp-mainline@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 23:31:22 +0800
+Subject: [PATCH] arm64: dts: qcom: add SM8150 CAMSS/CCI, PM8150B charger/FG,
+ PM8150L display-bias, and Meizu m1973 target
+
+---
+ arch/arm64/boot/dts/qcom/Makefile     |   1 +
+ arch/arm64/boot/dts/qcom/pm8150b.dtsi |  52 +++++++++
+ arch/arm64/boot/dts/qcom/pm8150l.dtsi |  27 +++++
+ arch/arm64/boot/dts/qcom/sm8150.dtsi  | 147 ++++++++++++++++++++++++++
+ 4 files changed, 227 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/Makefile b/arch/arm64/boot/dts/qcom/Makefile
+index 1c86e7e..6c31258 100644
+--- a/arch/arm64/boot/dts/qcom/Makefile
++++ b/arch/arm64/boot/dts/qcom/Makefile
+@@ -358,6 +358,7 @@ dtb-$(CONFIG_ARCH_QCOM)	+= sm7325-motorola-dubai-tianma.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= sm7325-nothing-spacewar.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= sm7325-xiaomi-taoyao.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= sm8150-hdk.dtb
++dtb-$(CONFIG_ARCH_QCOM)	+= sm8150-meizu-m1973.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= sm8150-microsoft-surface-duo.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= sm8150-mtp.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= sm8150-sony-xperia-kumano-bahamut.dtb
+diff --git a/arch/arm64/boot/dts/qcom/pm8150b.dtsi b/arch/arm64/boot/dts/qcom/pm8150b.dtsi
+index b83be4b..d9330b2 100644
+--- a/arch/arm64/boot/dts/qcom/pm8150b.dtsi
++++ b/arch/arm64/boot/dts/qcom/pm8150b.dtsi
+@@ -106,6 +106,26 @@ pm8150b_temp: temp-alarm@2400 {
+ 			#thermal-sensor-cells = <0>;
+ 		};
+ 
++		pm8150b_charger: charger@1000 {
++			compatible = "qcom,pm8150b-charger";
++			reg = <0x1000>;
++
++			interrupts = <0x2 0x13 0x4 IRQ_TYPE_EDGE_BOTH>,
++				     <0x2 0x12 0x2 IRQ_TYPE_EDGE_BOTH>,
++				     <0x2 0x16 0x1 IRQ_TYPE_EDGE_RISING>,
++				     <0x2 0x13 0x7 IRQ_TYPE_EDGE_RISING>;
++			interrupt-names = "usb-plugin",
++					  "bat-ov",
++					  "wdog-bark",
++					  "usbin-icl-change";
++
++			io-channels = <&pm8150b_adc ADC5_USB_IN_I>,
++				      <&pm8150b_adc ADC5_USB_IN_V_16>;
++			io-channel-names = "usbin_i", "usbin_v";
++
++			status = "disabled";
++		};
++
+ 		pm8150b_adc: adc@3100 {
+ 			compatible = "qcom,spmi-adc5";
+ 			reg = <0x3100>;
+@@ -132,11 +152,35 @@ channel@6 {
+ 				label = "die_temp";
+ 			};
+ 
++			channel@7 {
++				reg = <ADC5_USB_IN_I>;
++				qcom,pre-scaling = <1 1>;
++				label = "usbin_i";
++			};
++
++			channel@8 {
++				reg = <ADC5_USB_IN_V_16>;
++				qcom,pre-scaling = <1 16>;
++				label = "usbin_v";
++			};
++
+ 			channel@9 {
+ 				reg = <ADC5_CHG_TEMP>;
+ 				qcom,pre-scaling = <1 1>;
+ 				label = "chg_temp";
+ 			};
++
++			channel@83 {
++				reg = <ADC5_VPH_PWR>;
++				qcom,pre-scaling = <1 3>;
++				label = "vph_pwr";
++			};
++
++			channel@85 {
++				reg = <ADC5_VCOIN>;
++				qcom,pre-scaling = <1 3>;
++				label = "vcoin";
++			};
+ 		};
+ 
+ 		pm8150b_adc_tm: adc-tm@3500 {
+@@ -149,6 +193,14 @@ pm8150b_adc_tm: adc-tm@3500 {
+ 			status = "disabled";
+ 		};
+ 
++		pm8150b_fg: fuel-gauge@4000 {
++			compatible = "qcom,pm8150b-fg";
++			reg = <0x4000>;
++			interrupts = <0x2 0x40 0x3 IRQ_TYPE_EDGE_RISING>;
++			interrupt-names = "soc-delta";
++			status = "disabled";
++		};
++
+ 		pm8150b_gpios: gpio@c000 {
+ 			compatible = "qcom,pm8150b-gpio", "qcom,spmi-gpio";
+ 			reg = <0xc000>;
+diff --git a/arch/arm64/boot/dts/qcom/pm8150l.dtsi b/arch/arm64/boot/dts/qcom/pm8150l.dtsi
+index 3911d6d..ad0a521 100644
+--- a/arch/arm64/boot/dts/qcom/pm8150l.dtsi
++++ b/arch/arm64/boot/dts/qcom/pm8150l.dtsi
+@@ -141,5 +141,32 @@ pm8150l_wled: leds@d800 {
+ 
+ 			status = "disabled";
+ 		};
++
++		pm8150l_disp_bias: display-bias {
++			compatible = "qcom,pm8150l-disp-bias";
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++
++			pm8150l_ibb: ibb@dc00 {
++				reg = <0xdc00>;
++				regulator-name = "pm8150l_ibb";
++			};
++
++			pm8150l_ab: ab@de00 {
++				reg = <0xde00>;
++				regulator-name = "pm8150l_ab";
++			};
++
++			pm8150l_oledb: oledb@e000 {
++				reg = <0xe000>;
++				regulator-name = "pm8150l_oledb";
++			};
++
++			pm8150l_lcdb: lcdb@ec00 {
++				reg = <0xec00>;
++				regulator-name = "pm8150l_lcdb";
++			};
++		};
+ 	};
+ };
+diff --git a/arch/arm64/boot/dts/qcom/sm8150.dtsi b/arch/arm64/boot/dts/qcom/sm8150.dtsi
+index e83fe8d..6885b72 100644
+--- a/arch/arm64/boot/dts/qcom/sm8150.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm8150.dtsi
+@@ -3778,6 +3778,153 @@ camnoc_virt: interconnect@ac00000 {
+ 			qcom,bcm-voters = <&apps_bcm_voter>;
+ 		};
+ 
++		cci0: cci@ac4a000 {
++			compatible = "qcom,sm8250-cci", "qcom,msm8996-cci";
++			#address-cells = <1>;
++			#size-cells = <0>;
++			reg = <0 0x0ac4a000 0 0x1000>;
++			interrupts = <GIC_SPI 460 IRQ_TYPE_EDGE_RISING>;
++			power-domains = <&camcc TITAN_TOP_GDSC>;
++			clocks = <&camcc CAM_CC_CAMNOC_AXI_CLK>,
++				 <&camcc CAM_CC_SLOW_AHB_CLK_SRC>,
++				 <&camcc CAM_CC_CPAS_AHB_CLK>,
++				 <&camcc CAM_CC_CCI_0_CLK>,
++				 <&camcc CAM_CC_CCI_0_CLK_SRC>;
++			clock-names = "camnoc_axi", "slow_ahb_src", "cpas_ahb",
++				      "cci", "cci_src";
++			assigned-clocks = <&camcc CAM_CC_CCI_0_CLK_SRC>;
++			assigned-clock-rates = <37500000>;
++			status = "disabled";
++
++			cci0_i2c0: i2c-bus@0 {
++				reg = <0>;
++				clock-frequency = <400000>;
++				#address-cells = <1>;
++				#size-cells = <0>;
++			};
++
++			cci0_i2c1: i2c-bus@1 {
++				reg = <1>;
++				clock-frequency = <400000>;
++				#address-cells = <1>;
++				#size-cells = <0>;
++			};
++		};
++
++		cci1: cci@ac4b000 {
++			compatible = "qcom,sm8250-cci", "qcom,msm8996-cci";
++			#address-cells = <1>;
++			#size-cells = <0>;
++			reg = <0 0x0ac4b000 0 0x1000>;
++			interrupts = <GIC_SPI 271 IRQ_TYPE_EDGE_RISING>;
++			power-domains = <&camcc TITAN_TOP_GDSC>;
++			clocks = <&camcc CAM_CC_CAMNOC_AXI_CLK>,
++				 <&camcc CAM_CC_SLOW_AHB_CLK_SRC>,
++				 <&camcc CAM_CC_CPAS_AHB_CLK>,
++				 <&camcc CAM_CC_CCI_1_CLK>,
++				 <&camcc CAM_CC_CCI_1_CLK_SRC>;
++			clock-names = "camnoc_axi", "slow_ahb_src", "cpas_ahb",
++				      "cci", "cci_src";
++			assigned-clocks = <&camcc CAM_CC_CCI_1_CLK_SRC>;
++			assigned-clock-rates = <37500000>;
++			status = "disabled";
++
++			cci1_i2c0: i2c-bus@0 {
++				reg = <0>;
++				clock-frequency = <400000>;
++				#address-cells = <1>;
++				#size-cells = <0>;
++			};
++
++			cci1_i2c1: i2c-bus@1 {
++				reg = <1>;
++				clock-frequency = <400000>;
++				#address-cells = <1>;
++				#size-cells = <0>;
++			};
++		};
++
++		camss: isp@acb3000 {
++			compatible = "qcom,sm8150-camss";
++			reg = <0 0x0acb3000 0 0x1000>,
++			      <0 0x0acba000 0 0x1000>,
++			      <0 0x0acc8000 0 0x1000>,
++			      <0 0x0accf000 0 0x1000>,
++			      <0 0x0ac65000 0 0x1000>,
++			      <0 0x0ac66000 0 0x1000>,
++			      <0 0x0ac67000 0 0x1000>,
++			      <0 0x0ac68000 0 0x1000>,
++			      <0 0x0acaf000 0 0x4000>,
++			      <0 0x0acb6000 0 0x4000>,
++			      <0 0x0acc4000 0 0x4000>,
++			      <0 0x0accb000 0 0x4000>;
++			reg-names = "csid0", "csid1", "csid_lite0", "csid_lite1",
++				    "csiphy0", "csiphy1", "csiphy2", "csiphy3",
++				    "vfe0", "vfe1", "vfe_lite0", "vfe_lite1";
++			interrupts = <GIC_SPI 464 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 466 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 468 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 359 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 477 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 478 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 479 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 448 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 465 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 467 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 469 IRQ_TYPE_EDGE_RISING>,
++				     <GIC_SPI 360 IRQ_TYPE_EDGE_RISING>;
++			interrupt-names = "csid0", "csid1", "csid_lite0", "csid_lite1",
++					  "csiphy0", "csiphy1", "csiphy2", "csiphy3",
++					  "vfe0", "vfe1", "vfe_lite0", "vfe_lite1";
++			clocks = <&gcc GCC_CAMERA_AHB_CLK>,
++				 <&gcc GCC_CAMERA_HF_AXI_CLK>,
++				 <&camcc CAM_CC_CAMNOC_AXI_CLK>,
++				 <&camcc CAM_CC_CPAS_AHB_CLK>,
++				 <&camcc CAM_CC_SLOW_AHB_CLK_SRC>,
++				 <&camcc CAM_CC_CSIPHY0_CLK>,
++				 <&camcc CAM_CC_CSI0PHYTIMER_CLK>,
++				 <&camcc CAM_CC_CSIPHY1_CLK>,
++				 <&camcc CAM_CC_CSI1PHYTIMER_CLK>,
++				 <&camcc CAM_CC_CSIPHY2_CLK>,
++				 <&camcc CAM_CC_CSI2PHYTIMER_CLK>,
++				 <&camcc CAM_CC_CSIPHY3_CLK>,
++				 <&camcc CAM_CC_CSI3PHYTIMER_CLK>,
++				 <&camcc CAM_CC_IFE_0_CLK>,
++				 <&camcc CAM_CC_IFE_0_AXI_CLK>,
++				 <&camcc CAM_CC_IFE_0_CPHY_RX_CLK>,
++				 <&camcc CAM_CC_IFE_0_CSID_CLK>,
++				 <&camcc CAM_CC_IFE_1_CLK>,
++				 <&camcc CAM_CC_IFE_1_AXI_CLK>,
++				 <&camcc CAM_CC_IFE_1_CPHY_RX_CLK>,
++				 <&camcc CAM_CC_IFE_1_CSID_CLK>,
++				 <&camcc CAM_CC_IFE_LITE_0_CLK>,
++				 <&camcc CAM_CC_IFE_LITE_0_CPHY_RX_CLK>,
++				 <&camcc CAM_CC_IFE_LITE_0_CSID_CLK>,
++				 <&camcc CAM_CC_IFE_LITE_1_CLK>,
++				 <&camcc CAM_CC_IFE_LITE_1_CPHY_RX_CLK>,
++				 <&camcc CAM_CC_IFE_LITE_1_CSID_CLK>;
++			clock-names = "gcc_ahb", "gcc_axi_hf", "camnoc_axi", "cpas_ahb",
++				      "slow_ahb_src",
++				      "csiphy0", "csiphy0_timer", "csiphy1", "csiphy1_timer",
++				      "csiphy2", "csiphy2_timer", "csiphy3", "csiphy3_timer",
++				      "vfe0", "vfe0_axi", "vfe0_cphy_rx", "vfe0_csid",
++				      "vfe1", "vfe1_axi", "vfe1_cphy_rx", "vfe1_csid",
++				      "vfe_lite0", "vfe_lite0_cphy_rx", "vfe_lite0_csid",
++				      "vfe_lite1", "vfe_lite1_cphy_rx", "vfe_lite1_csid";
++			interconnects = <&gem_noc MASTER_AMPSS_M0 0 &config_noc SLAVE_CAMERA_CFG 0>,
++					<&mmss_noc MASTER_CAMNOC_HF0 0 &mc_virt SLAVE_EBI_CH0 0>;
++			interconnect-names = "ahb", "hf_0";
++			iommus = <&apps_smmu 0x840 0x620>, <&apps_smmu 0x860 0x620>,
++				 <&apps_smmu 0xa40 0x620>, <&apps_smmu 0xa60 0x620>,
++				 <&apps_smmu 0xc40 0x620>, <&apps_smmu 0xc60 0x620>,
++				 <&apps_smmu 0xe40 0x620>, <&apps_smmu 0xe60 0x620>;
++			power-domains = <&camcc IFE_0_GDSC>,
++					<&camcc IFE_1_GDSC>,
++					<&camcc TITAN_TOP_GDSC>;
++			power-domain-names = "ife0", "ife1", "top";
++			status = "disabled";
++		};
++
+ 		camcc: clock-controller@ad00000 {
+ 			compatible = "qcom,sm8150-camcc";
+ 			reg = <0 0x0ad00000 0 0x10000>;

@@ -1,0 +1,13 @@
+[Unit]
+Description=Meizu 16s Pro Wi-Fi Auto-Connect & Fallback AP Rescue Manager
+After=NetworkManager.service remoteproc-mss.service
+Wants=NetworkManager.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/m16sp-wifi-manager
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

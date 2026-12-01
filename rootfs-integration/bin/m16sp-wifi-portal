@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""
+Meizu 16s Pro (m1973) Fallback AP Captive Portal (127.0.0.1:8089, proxied by nginx :80).
+Uses port 8089 internally to keep port 8088 dedicated to m16sp-cam-http.
+"""
+import http.server
+import socketserver
+import json
+import subprocess
+import threading
+import time
+import urllib.parse
+import os
+import sys
+import uuid
+import re
+
+PORT = 8089
+
+
+def get_clamped_mac():
+    conf_files = [
+        '/etc/NetworkManager/conf.d/disable-random-mac.conf',
+        '/etc/NetworkManager/conf.d/00-mac-clamping.conf',
+    ]
+    for path in conf_files:
+        try:
+            if os.path.exists(path):
+                with open(path, 'r') as f:
+                    for line in f:
+                        m = re.match(r'^\s*wifi\.cloned-mac-address\s*=\s*([0-9a-fA-F:]{17})\s*$', line)
+                        if m:
+                            return m.group(1).upper()
+        except Exception:
+            pass
+    try:
+        addr_path = '/sys/class/net/wlan0/address'
+        if os.path.exists(addr_path):
+            mac = open(addr_path, 'r').read().strip().upper()
+            if re.match(r'^[0-9A-F:]{17}$', mac) and mac != '00:00:00:00:00:00':
+                return mac
+    except Exception:
+        pass
+    return None
+
+
+HTML_TEMPLATE = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Meizu 16s Pro 智能配网中心</title>
+<style>
+  body { background:#0f172a; color:#f8fafc; font-family:system-ui,-apple-system,sans-serif; display:flex; justify-content:center; align-items:center; min-height:100vh; margin:0; padding:16px; }
+  .card { width:100%; max-width:420px; background:#1e293b; border:1px solid #334155; border-radius:16px; padding:24px; }
+  h1 { font-size:20px; margin:0 0 6px; text-align:center; }
+  p.sub { font-size:13px; color:#94a3b8; text-align:center; margin:0 0 20px; }
+  label { display:block; font-size:13px; font-weight:600; margin:14px 0 6px; }
+  input { width:100%; box-sizing:border-box; padding:12px; border-radius:10px; border:1px solid #334155; background:#0f172a; color:#fff; font-size:15px; }
+  button { width:100%; margin-top:18px; padding:13px; border:none; border-radius:10px; background:#3b82f6; color:#fff; font-size:15px; font-weight:600; cursor:pointer; }
+  .status { margin-top:14px; padding:12px; border-radius:10px; display:none; font-size:13px; text-align:center; }
+  .ok { display:block; background:rgba(16,185,129,.15); color:#10b981; }
+  .err { display:block; background:rgba(239,68,68,.15); color:#ef4444; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>Meizu 16s Pro 智能配网中心</h1>
+  <p class="sub">Fallback 应急热点模式 (M16SP-Setup-AP)</p>
+  <form id="f" onsubmit="go(event)">
+    <label for="ssid">Wi-Fi 名称 (SSID)</label>
+    <input id="ssid" required autocomplete="off" placeholder="区分大小写，支持 2.4G / 5G">
+    <label for="pwd">Wi-Fi 密码（明文核对，无密码留空）</label>
+    <input id="pwd" autocomplete="off" placeholder="输入无线密码">
+    <button id="btn" type="submit">保存并重启连接</button>
+  </form>
+  <div id="st" class="status"></div>
+</div>
+<script>
+async function go(e) {
+  e.preventDefault();
+  const ssid = document.getElementById('ssid').value.trim();
+  const password = document.getElementById('pwd').value;
+  const btn = document.getElementById('btn');
+  const st = document.getElementById('st');
+  btn.disabled = true;
+  try {
+    const r = await fetch('/api/connect', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ssid, password})
+    });
+    const d = await r.json();
+    st.className = 'status ok';
+    st.textContent = d.message || '配置已保存，设备正在重启连接 Wi-Fi...';
+  } catch (err) {
+    st.className = 'status err';
+    st.textContent = '提交失败，请确认仍连接在 M16SP-Setup-AP';
+    btn.disabled = false;
+  }
+}
+</script>
+</body>
+</html>
+"""
+
+
+def connect_in_background(ssid, password):
+    time.sleep(2)
+    safe_name = "".join(c for c in ssid if c.isalnum() or c in "-_") or "saved-wifi"
+    con_path = f"/etc/NetworkManager/system-connections/{safe_name}.nmconnection"
+    con_uuid = str(uuid.uuid4())
+    clamped_mac = get_clamped_mac()
+    mac_line = f"cloned-mac-address={clamped_mac}\n" if clamped_mac else ""
+
+    security_block = ""
+    if password:
+        security_block = f"""
+[wifi-security]
+auth-alg=open
+key-mgmt=wpa-psk
+psk={password}
+"""
+
+    nm_block = f"""[connection]
+id={ssid}
+uuid={con_uuid}
+type=wifi
+interface-name=wlan0
+autoconnect=true
+autoconnect-priority=100
+
+[wifi]
+{mac_line}mode=infrastructure
+powersave=2
+ssid={ssid}
+{security_block}
+[ipv4]
+method=auto
+
+[ipv6]
+addr-gen-mode=default
+method=auto
+"""
+    os.makedirs(os.path.dirname(con_path), exist_ok=True)
+    with open(con_path, 'w') as f:
+        f.write(nm_block)
+    os.chmod(con_path, 0o600)
+
+    os.makedirs('/var/lib/m16sp-wifi', exist_ok=True)
+    with open('/var/lib/m16sp-wifi/mode', 'w') as f:
+        f.write('normal')
+
+    unmanage_conf = '/etc/NetworkManager/conf.d/99-unmanage-wlan0.conf'
+    if os.path.exists(unmanage_conf):
+        try:
+            os.remove(unmanage_conf)
+        except Exception:
+            pass
+
+    subprocess.run(['sync'])
+    time.sleep(2)
+    subprocess.run(['systemctl', 'reboot'])
+
+
+class PortalHandler(http.server.BaseHTTPRequestHandler):
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        captive_paths = {
+            '/generate_204', '/gen_204', '/ncsi.txt', '/connecttest.txt',
+            '/hotspot-detect.html', '/canonical.html', '/success.txt'
+        }
+        path = urllib.parse.urlparse(self.path).path
+        if path in captive_paths:
+            self.send_response(302)
+            self.send_header('Location', 'http://10.42.0.1/')
+            self.end_headers()
+            return
+        if path in ('/', '/index.html'):
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.end_headers()
+            self.wfile.write(HTML_TEMPLATE.encode('utf-8'))
+            return
+        if path == '/api/status':
+            body = json.dumps({'status': 'ap_mode', 'ip': '10.42.0.1', 'device': 'Meizu 16s Pro (m1973)'}).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(302)
+        self.send_header('Location', 'http://10.42.0.1/')
+        self.end_headers()
+
+    def do_POST(self):
+        if self.path == '/api/connect':
+            length = int(self.headers.get('Content-Length', 0))
+            payload = json.loads(self.rfile.read(length).decode('utf-8'))
+            ssid = payload.get('ssid', '').strip()
+            password = payload.get('password', '')
+            if not ssid:
+                self.send_response(400)
+                self.end_headers()
+                return
+            resp = json.dumps({
+                'status': 'ok',
+                'message': f'已保存 {ssid}，Meizu 16s Pro 正在重启联网（约 20~30 秒）。'
+            }).encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(resp)
+            threading.Thread(target=connect_in_background, args=(ssid, password), daemon=True).start()
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def log_message(self, fmt, *args):
+        sys.stderr.write("%s - - [%s] %s\n" % (self.address_string(), self.log_date_time_string(), fmt % args))
+
+
+class ReusableTCPServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+
+
+if __name__ == '__main__':
+    print(f"Starting Meizu 16s Pro Wi-Fi Setup Portal on 127.0.0.1:{PORT}...", flush=True)
+    with ReusableTCPServer(('127.0.0.1', PORT), PortalHandler) as httpd:
+        httpd.serve_forever()

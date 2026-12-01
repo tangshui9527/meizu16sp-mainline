@@ -1,0 +1,14 @@
+[connection]
+id=m16sp-usb
+uuid=7c9a8d3e-1973-4b81-8150-000000000001
+type=ethernet
+interface-name=usb0
+autoconnect=true
+
+[ipv4]
+address1=172.16.73.1/24
+method=manual
+never-default=true
+
+[ipv6]
+method=disabled

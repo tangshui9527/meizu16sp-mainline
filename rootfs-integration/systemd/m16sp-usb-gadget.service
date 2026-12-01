@@ -1,0 +1,13 @@
+[Unit]
+Description=Meizu 16s Pro Composite USB Gadget (ACM + NCM + RNDIS)
+DefaultDependencies=no
+After=local-fs.target sys-kernel-config.mount
+Before=network-pre.target getty.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/m16sp-usb-gadget
+
+[Install]
+WantedBy=multi-user.target

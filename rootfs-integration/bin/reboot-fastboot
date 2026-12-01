@@ -1,0 +1,8 @@
+#!/bin/sh
+# Safe soft reboot into Qualcomm Fastboot via PM8150 PON mode-bootloader (0x2)
+set -eu
+sync
+if command -v systemctl >/dev/null 2>&1; then
+    exec systemctl reboot --reboot-argument=bootloader
+fi
+exec python3 -c 'import ctypes; ctypes.CDLL(None).syscall(142, 0xfee1dead, 672274793, 0xa1b2c3d4, b"bootloader\x00")'

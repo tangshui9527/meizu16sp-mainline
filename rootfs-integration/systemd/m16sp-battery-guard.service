@@ -1,0 +1,12 @@
+[Unit]
+Description=Meizu 16s Pro PM8150B 70-80% Hardware Bypass Battery Guard
+After=local-fs.target systemd-modules-load.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/m16sp-battery-guard
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

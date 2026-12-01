@@ -1,0 +1,10 @@
+[Unit]
+Description=Expand Meizu 16s Pro userdata ext4 rootfs on first boot
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/m16sp-grow-rootfs
+
+[Install]
+WantedBy=multi-user.target

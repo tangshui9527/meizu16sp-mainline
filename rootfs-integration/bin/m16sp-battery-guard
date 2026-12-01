@@ -1,0 +1,85 @@
+#!/bin/bash
+# Meizu 16s Pro (m1973) PM8150B Battery Protection & Hardware Bypass Daemon
+# Modes persisted in /var/lib/m16sp-battery/mode:
+#   auto   (default): 70%–80% hysteresis true hardware bypass (inhibit-charge)
+#   bypass          : force true bypass (inhibit-charge) regardless of SOC
+#   full            : allow normal charging to 100% (auto)
+# Polls every 10s and verifies charger/battery status consistency.
+
+STOP_THRESHOLD=${STOP_THRESHOLD:-80}
+START_THRESHOLD=${START_THRESHOLD:-70}
+MODE_FILE="/var/lib/m16sp-battery/mode"
+
+mkdir -p "$(dirname "$MODE_FILE")"
+[ ! -f "$MODE_FILE" ] && echo "auto" > "$MODE_FILE"
+
+detect_nodes() {
+    BATTERY="/sys/class/power_supply/qcom-battery"
+    [ ! -d "$BATTERY" ] && BATTERY="/sys/class/power_supply/battery"
+
+    CHARGER="/sys/class/power_supply/pm8150b-charger"
+    [ ! -d "$CHARGER" ] && CHARGER="/sys/class/power_supply/pm8150b_charger"
+    [ ! -d "$CHARGER" ] && CHARGER="/sys/class/power_supply/pm7250b-charger"
+
+    if [ -d "/sys/class/power_supply/qcom-battery" ] && [ ! -e "/sys/class/power_supply/battery" ]; then
+        ln -sf qcom-battery /sys/class/power_supply/battery 2>/dev/null || true
+    fi
+}
+
+detect_nodes
+logger -t m16sp-battery-guard "Started (Battery: $BATTERY, Charger: $CHARGER, Auto: ${START_THRESHOLD}%-${STOP_THRESHOLD}%)"
+
+while true; do
+    if [ ! -f "$BATTERY/capacity" ] || [ ! -w "$CHARGER/charge_behaviour" ]; then
+        detect_nodes
+    fi
+
+    MODE=$(cat "$MODE_FILE" 2>/dev/null || echo "auto")
+
+    if [ -f "$BATTERY/capacity" ] && [ -w "$CHARGER/charge_behaviour" ]; then
+        CAP=$(cat "$BATTERY/capacity" 2>/dev/null || echo 0)
+        VOLT=$(cat "$BATTERY/voltage_now" 2>/dev/null || echo 0)
+        CURR=$(cat "$BATTERY/current_now" 2>/dev/null || echo 0)
+        TEMP=$(cat "$BATTERY/temp" 2>/dev/null || echo 0)
+        BEHAV=$(cat "$CHARGER/charge_behaviour" 2>/dev/null || echo "")
+        CHG_STAT=$(cat "$CHARGER/status" 2>/dev/null || echo "")
+        BAT_STAT=$(cat "$BATTERY/status" 2>/dev/null || echo "")
+
+        case "$MODE" in
+            bypass)
+                if ! echo "$BEHAV" | grep -q '\[inhibit-charge\]' || [ "$CHG_STAT" = "Charging" ]; then
+                    echo inhibit-charge > "$CHARGER/charge_behaviour" 2>/dev/null || true
+                    logger -t m16sp-battery-guard "[FORCE-BYPASS] SOC=${CAP}% enforced inhibit-charge (V=${VOLT}uV I=${CURR}uA T=${TEMP})"
+                fi
+                ;;
+            full)
+                if echo "$BEHAV" | grep -q '\[inhibit-charge\]'; then
+                    echo auto > "$CHARGER/charge_behaviour" 2>/dev/null || true
+                    logger -t m16sp-battery-guard "[FULL-100%] SOC=${CAP}% restored auto charging (V=${VOLT}uV I=${CURR}uA T=${TEMP})"
+                fi
+                ;;
+            *)
+                if [ "$CAP" -ge "$STOP_THRESHOLD" ]; then
+                    if ! echo "$BEHAV" | grep -q '\[inhibit-charge\]' || [ "$CHG_STAT" = "Charging" ]; then
+                        echo inhibit-charge > "$CHARGER/charge_behaviour" 2>/dev/null || true
+                        logger -t m16sp-battery-guard "[AUTO-BYPASS] SOC=${CAP}% >= ${STOP_THRESHOLD}% enforced inhibit-charge (chg=${CHG_STAT} bat=${BAT_STAT} V=${VOLT}uV I=${CURR}uA)"
+                    fi
+                elif [ "$CAP" -le "$START_THRESHOLD" ]; then
+                    if echo "$BEHAV" | grep -q '\[inhibit-charge\]'; then
+                        echo auto > "$CHARGER/charge_behaviour" 2>/dev/null || true
+                        logger -t m16sp-battery-guard "[AUTO-RESUME] SOC=${CAP}% <= ${START_THRESHOLD}% resumed auto charging (V=${VOLT}uV I=${CURR}uA)"
+                    fi
+                fi
+                ;;
+        esac
+
+        # Coherence audit: flag any charger vs battery status divergence
+        CHG_STAT_NOW=$(cat "$CHARGER/status" 2>/dev/null || echo "")
+        BAT_STAT_NOW=$(cat "$BATTERY/status" 2>/dev/null || echo "")
+        if [ -n "$CHG_STAT_NOW" ] && [ -n "$BAT_STAT_NOW" ] && [ "$CHG_STAT_NOW" != "$BAT_STAT_NOW" ]; then
+            logger -t m16sp-battery-guard "[WARN] Status mismatch: charger=${CHG_STAT_NOW} vs battery=${BAT_STAT_NOW}"
+        fi
+    fi
+
+    sleep 10
+done

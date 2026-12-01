@@ -1,0 +1,375 @@
+#!/bin/bash
+# Meizu 16s Pro (m1973) Unified Headless Control Console
+# Compact single-screen menu (0-9) with inline real-time hardware status.
+# Also supports CLI subcommands: m16sp status | desktop | charge | cam | snap | rf | vol | reboot
+
+set -u
+
+BAT_MODE_FILE="/var/lib/m16sp-battery/mode"
+CAM_PORT=8088
+CAM_URL="http://127.0.0.1:${CAM_PORT}"
+
+detect_power_nodes() {
+    BAT_DIR="/sys/class/power_supply/qcom-battery"
+    [ ! -d "$BAT_DIR" ] && BAT_DIR="/sys/class/power_supply/battery"
+    CHG_DIR="/sys/class/power_supply/pm8150b-charger"
+    [ ! -d "$CHG_DIR" ] && CHG_DIR="/sys/class/power_supply/pm8150b_charger"
+    [ ! -d "$CHG_DIR" ] && CHG_DIR="/sys/class/power_supply/pm7250b-charger"
+}
+
+read_file() {
+    [ -r "$1" ] && cat "$1" 2>/dev/null || echo "$2"
+}
+
+get_desktop_status() {
+    local ldm rd
+    ldm=$(systemctl is-active lightdm 2>/dev/null || echo "inactive")
+    rd=$(systemctl is-active rustdesk 2>/dev/null || echo "inactive")
+    if [ "$ldm" = "active" ] || [ "$rd" = "active" ]; then
+        echo "运行中 LightDM:${ldm}/RustDesk:${rd}"
+    else
+        echo "已关闭(纯无头省电)"
+    fi
+}
+
+get_charge_mode() {
+    local m
+    m=$(read_file "$BAT_MODE_FILE" "auto")
+    case "$m" in
+        bypass) echo "强制旁路" ;;
+        full)   echo "允许充满100%" ;;
+        *)      echo "自动70-80%" ;;
+    esac
+}
+
+get_battery_brief() {
+    detect_power_nodes
+    if [ ! -d "$BAT_DIR" ]; then
+        echo "无电量计节点"
+        return
+    fi
+    local cap bstat cstat behav curr_ua curr_ma tag
+    cap=$(read_file "$BAT_DIR/capacity" "?")
+    bstat=$(read_file "$BAT_DIR/status" "?")
+    cstat=$(read_file "$CHG_DIR/status" "?")
+    behav=$(read_file "$CHG_DIR/charge_behaviour" "")
+    curr_ua=$(read_file "$BAT_DIR/current_now" "0")
+    curr_ma=$(awk -v u="$curr_ua" 'BEGIN { printf "%.0f", u/1000 }')
+    if echo "$behav" | grep -q '\[inhibit-charge\]'; then
+        tag="旁路/${bstat}"
+    else
+        tag="${bstat}"
+    fi
+    if [ "$bstat" != "$cstat" ] && [ "$cstat" != "?" ]; then
+        tag="${tag}!chg:${cstat}"
+    fi
+    echo "${cap}% | ${tag} | ${curr_ma}mA"
+}
+
+get_cam_status() {
+    local svc
+    svc=$(systemctl is-active m16sp-cam-http 2>/dev/null || echo "inactive")
+    if [ "$svc" = "active" ]; then
+        echo "运行中 :${CAM_PORT}"
+    else
+        echo "已停止(闲置零功耗)"
+    fi
+}
+
+get_rf_brief() {
+    local bt nfc wps
+    if rfkill list bluetooth 2>/dev/null | grep -q "Soft blocked: yes"; then
+        bt="关"
+    elif [ -d /sys/class/bluetooth/hci0 ]; then
+        bt="开"
+    else
+        bt="无"
+    fi
+    if rfkill list nfc 2>/dev/null | grep -q "Soft blocked: yes"; then
+        nfc="关"
+    elif [ -d /sys/class/nfc/nfc0 ]; then
+        nfc="开"
+    else
+        nfc="无"
+    fi
+    wps=$(iw dev wlan0 get power_save 2>/dev/null | awk '{print $NF}')
+    case "$wps" in
+        on)  wps="开" ;;
+        off) wps="关" ;;
+        *)   wps="?" ;;
+    esac
+    echo "BT:${bt} NFC:${nfc} WiFi省电:${wps}"
+}
+
+get_vol_brief() {
+    local v
+    v=$(amixer sget Master 2>/dev/null | grep -oE '[0-9]+%' | head -n1)
+    [ -z "$v" ] && v=$(amixer sget Speaker 2>/dev/null | grep -oE '[0-9]+%' | head -n1)
+    [ -z "$v" ] && v="N/A"
+    echo "$v"
+}
+
+toggle_desktop() {
+    local ldm rd
+    ldm=$(systemctl is-active lightdm 2>/dev/null || echo "inactive")
+    rd=$(systemctl is-active rustdesk 2>/dev/null || echo "inactive")
+    if [ "$ldm" = "active" ] || [ "$rd" = "active" ]; then
+        echo "正在关闭桌面与 RustDesk，恢复纯无头低内存运行..."
+        systemctl stop rustdesk 2>/dev/null || true
+        systemctl stop lightdm 2>/dev/null || true
+        systemctl disable lightdm rustdesk 2>/dev/null || true
+    else
+        echo "正在按需拉起 Xorg dummy (1920x1080) + LightDM + RustDesk..."
+        systemctl start lightdm 2>/dev/null || echo "WARN: lightdm 未安装或启动失败"
+        systemctl start rustdesk 2>/dev/null || echo "WARN: rustdesk 未安装或启动失败"
+    fi
+}
+
+set_charge_mode() {
+    local mode="$1"
+    detect_power_nodes
+    mkdir -p "$(dirname "$BAT_MODE_FILE")"
+    echo "$mode" > "$BAT_MODE_FILE"
+    case "$mode" in
+        bypass)
+            [ -w "$CHG_DIR/charge_behaviour" ] && echo inhibit-charge > "$CHG_DIR/charge_behaviour" 2>/dev/null || true
+            echo "已切换为 [强制旁路供电] (inhibit-charge)"
+            ;;
+        full)
+            [ -w "$CHG_DIR/charge_behaviour" ] && echo auto > "$CHG_DIR/charge_behaviour" 2>/dev/null || true
+            echo "已切换为 [允许充满 100%] (auto)"
+            ;;
+        auto)
+            echo "已切换为 [自动 70%–80% 迟滞旁路]"
+            ;;
+    esac
+    systemctl restart m16sp-battery-guard 2>/dev/null || true
+    sleep 1
+    echo "当前校验: $(get_battery_brief)"
+}
+
+cycle_charge_mode() {
+    local cur
+    cur=$(read_file "$BAT_MODE_FILE" "auto")
+    case "$cur" in
+        auto)   set_charge_mode bypass ;;
+        bypass) set_charge_mode full ;;
+        *)      set_charge_mode auto ;;
+    esac
+}
+
+show_battery_details() {
+    detect_power_nodes
+    echo "================ 电量与功耗详情 ================"
+    echo "守护模式    : $(get_charge_mode) ($BAT_MODE_FILE)"
+    echo "守护进程    : $(systemctl is-active m16sp-battery-guard 2>/dev/null || echo inactive)"
+    if [ -d "$BAT_DIR" ]; then
+        local cap bstat uv ua temp_c mw
+        cap=$(read_file "$BAT_DIR/capacity" "?")
+        bstat=$(read_file "$BAT_DIR/status" "?")
+        uv=$(read_file "$BAT_DIR/voltage_now" "0")
+        ua=$(read_file "$BAT_DIR/current_now" "0")
+        temp_c=$(awk -v t="$(read_file "$BAT_DIR/temp" 0)" 'BEGIN { printf "%.1f", t/10 }')
+        mw=$(awk -v v="$uv" -v i="$ua" 'BEGIN { printf "%.1f", (v/1e6)*(i/1e3) }')
+        echo "电池电量    : ${cap}%  状态: ${bstat}"
+        echo "电池电压电流: $(awk -v v="$uv" 'BEGIN{printf "%.3f", v/1e6}') V  |  $(awk -v i="$ua" 'BEGIN{printf "%.1f", i/1e3}') mA  (${mw} mW)"
+        echo "电池温度    : ${temp_c} °C"
+    else
+        echo "电池节点    : 未就绪 ($BAT_DIR)"
+    fi
+    if [ -d "$CHG_DIR" ]; then
+        local cstat online behav usbin_v usbin_i icl fcc
+        cstat=$(read_file "$CHG_DIR/status" "?")
+        online=$(read_file "$CHG_DIR/online" "?")
+        behav=$(read_file "$CHG_DIR/charge_behaviour" "?")
+        usbin_v=$(read_file "$CHG_DIR/voltage_now" "0")
+        usbin_i=$(read_file "$CHG_DIR/current_now" "0")
+        icl=$(read_file "$CHG_DIR/current_max" "0")
+        fcc=$(read_file "$CHG_DIR/constant_charge_current_max" "0")
+        echo "充电器状态  : ${cstat}  online=${online}  behaviour=${behav}"
+        echo "USB 输入    : $(awk -v v="$usbin_v" 'BEGIN{printf "%.3f", v/1e6}') V  |  $(awk -v i="$usbin_i" 'BEGIN{printf "%.1f", i/1e3}') mA"
+        echo "限流设定    : ICL=$(awk -v i="$icl" 'BEGIN{printf "%.0f", i/1e3}') mA  FCC=$(awk -v i="$fcc" 'BEGIN{printf "%.0f", i/1e3}') mA"
+    else
+        echo "充电器节点  : 未就绪 ($CHG_DIR)"
+    fi
+    echo "================================================"
+}
+
+toggle_cam_service() {
+    if [ "$(systemctl is-active m16sp-cam-http 2>/dev/null || echo inactive)" = "active" ]; then
+        systemctl stop m16sp-cam-http
+        echo "已停止后置相机服务 (:${CAM_PORT})。"
+    else
+        systemctl start m16sp-cam-http
+        sleep 1
+        echo "已启动后置相机服务: ${CAM_URL} (健康检查: ${CAM_URL}/health)"
+    fi
+}
+
+take_snapshot() {
+    local out="${1:-/tmp/m16sp-snapshot-$(date +%Y%m%d-%H%M%S).jpg}"
+    if [ "$(systemctl is-active m16sp-cam-http 2>/dev/null || echo inactive)" = "active" ]; then
+        echo "通过 ${CAM_URL}/snapshot 触发按需抓拍..."
+        if curl -fsS --max-time 20 "${CAM_URL}/snapshot" -o "$out"; then
+            echo "抓拍成功: $out ($(stat -c%s "$out" 2>/dev/null || wc -c < "$out") bytes)"
+        else
+            echo "抓拍失败，请检查 journalctl -u m16sp-cam-http -n 20"
+            rm -f "$out"
+            return 1
+        fi
+    elif [ -x /usr/local/bin/m16sp-cam-snap ]; then
+        out="${out%.jpg}.ppm"
+        echo "相机服务未启动，直接调用 m16sp-cam-snap 抓拍..."
+        /usr/local/bin/m16sp-cam-snap --out "$out" && echo "抓拍成功: $out"
+    else
+        echo "ERROR: m16sp-cam-snap 不可用。"
+        return 1
+    fi
+}
+
+menu_rf() {
+    while true; do
+        echo ""
+        echo "--- 射频与省电开关 ($(get_rf_brief)) ---"
+        echo "  1) 切换蓝牙 (rfkill bluetooth)"
+        echo "  2) 切换 NFC (rfkill nfc)"
+        echo "  3) 切换 Wi-Fi power_save (iw)"
+        echo "  0) 返回主菜单"
+        read -rp "选择 [0-3]: " c
+        case "$c" in
+            1)
+                if rfkill list bluetooth 2>/dev/null | grep -q "Soft blocked: yes"; then
+                    rfkill unblock bluetooth
+                    systemctl start bluetooth 2>/dev/null || true
+                else
+                    systemctl stop bluetooth 2>/dev/null || true
+                    rfkill block bluetooth
+                fi
+                ;;
+            2)
+                if rfkill list nfc 2>/dev/null | grep -q "Soft blocked: yes"; then
+                    rfkill unblock nfc
+                else
+                    rfkill block nfc
+                fi
+                ;;
+            3)
+                if [ "$(iw dev wlan0 get power_save 2>/dev/null | awk '{print $NF}')" = "on" ]; then
+                    iw dev wlan0 set power_save off 2>/dev/null || true
+                else
+                    iw dev wlan0 set power_save on 2>/dev/null || true
+                fi
+                ;;
+            0|"") break ;;
+        esac
+    done
+}
+
+menu_volume() {
+    while true; do
+        echo ""
+        echo "--- 音量控制 (当前: $(get_vol_brief)) ---"
+        echo "  1) 音量 +10%"
+        echo "  2) 音量 -10%"
+        echo "  3) 静音 / 取消静音"
+        echo "  4) 设定指定百分比"
+        echo "  5) 播放测试音"
+        echo "  0) 返回主菜单"
+        read -rp "选择 [0-5]: " c
+        case "$c" in
+            1) amixer sset Master 10%+ >/dev/null 2>&1 || amixer sset Speaker 10%+ >/dev/null 2>&1 || echo "无可用混音器" ;;
+            2) amixer sset Master 10%- >/dev/null 2>&1 || amixer sset Speaker 10%- >/dev/null 2>&1 || echo "无可用混音器" ;;
+            3) amixer sset Master toggle >/dev/null 2>&1 || amixer sset Speaker toggle >/dev/null 2>&1 || echo "无可用混音器" ;;
+            4)
+                read -rp "输入音量 (0-100): " pct
+                amixer sset Master "${pct}%" >/dev/null 2>&1 || amixer sset Speaker "${pct}%" >/dev/null 2>&1 || echo "设置失败"
+                ;;
+            5) aplay /usr/share/sounds/alsa/Front_Center.wav 2>/dev/null || speaker-test -t sine -f 440 -l 1 2>/dev/null || echo "无法播放测试音" ;;
+            0|"") break ;;
+        esac
+    done
+}
+
+show_system_overview() {
+    local max_t=0 t ip_wlan ip_usb mem_info gpu_node
+    for z in /sys/class/thermal/thermal_zone*/temp; do
+        [ -r "$z" ] || continue
+        t=$(cat "$z" 2>/dev/null || echo 0)
+        [ "$t" -gt "$max_t" ] 2>/dev/null && max_t="$t"
+    done
+    ip_wlan=$(ip -4 -o addr show wlan0 2>/dev/null | awk '{print $4}' | head -n1)
+    ip_usb=$(ip -4 -o addr show usb0 2>/dev/null | awk '{print $4}' | head -n1)
+    mem_info=$(free -h | awk '/Mem:/ {print $3 " / " $2 " (可用 " $7 ")"}')
+    gpu_node=$([ -e /dev/dri/renderD128 ] && echo "/dev/dri/renderD128 就绪" || echo "未加载")
+    echo "================ Meizu 16s Pro (m1973) 系统状态总览 ================"
+    echo "内核 / 运行 : $(uname -r) | $(uptime -p)"
+    echo "最高 SoC 温 : $(awk -v t="$max_t" 'BEGIN{printf "%.1f °C", t/1000}')"
+    echo "网络地址    : wlan0=${ip_wlan:-未连接}  |  usb0=${ip_usb:-未就绪}"
+    echo "内存使用    : ${mem_info}"
+    echo "电量与旁路  : $(get_battery_brief) [$(get_charge_mode)]"
+    echo "无头图形/GPU: ${gpu_node} | 桌面: $(get_desktop_status)"
+    echo "射频与省电  : $(get_rf_brief) | 音量: $(get_vol_brief)"
+    echo "后置相机    : $(get_cam_status)"
+    echo "Remoteproc  : $(for r in /sys/class/remoteproc/remoteproc*; do [ -d "$r" ] && printf '%s=%s ' "$(cat "$r/name" 2>/dev/null)" "$(cat "$r/state" 2>/dev/null)"; done)"
+    echo "===================================================================="
+}
+
+menu_power() {
+    echo ""
+    echo "--- 电源与重启选项 ---"
+    echo "  1) 正常重启 (reboot)"
+    echo "  2) 软重启进入 Recovery (reboot-recovery)"
+    echo "  3) 软重启进入 Fastboot (reboot-fastboot)"
+    echo "  4) 关机 (poweroff)"
+    echo "  0) 取消"
+    read -rp "确认选择 [0-4]: " c
+    case "$c" in
+        1) systemctl reboot ;;
+        2) /usr/local/bin/reboot-recovery ;;
+        3) /usr/local/bin/reboot-fastboot ;;
+        4) systemctl poweroff ;;
+    esac
+}
+
+# CLI non-interactive mode
+if [ $# -gt 0 ]; then
+    case "$1" in
+        status)  show_system_overview ;;
+        battery) show_battery_details ;;
+        desktop) toggle_desktop ;;
+        charge)  set_charge_mode "${2:-auto}" ;;
+        cam)     toggle_cam_service ;;
+        snap)    take_snapshot "${2:-}" ;;
+        *)       echo "用法: $0 [status|battery|desktop|charge <auto|bypass|full>|cam|snap [out]]"; exit 1 ;;
+    esac
+    exit 0
+fi
+
+# Interactive compact single-screen menu (0-9)
+while true; do
+    clear 2>/dev/null || true
+    printf '=== Meizu 16s Pro (m1973 / SM8150) 控制台 ===\n'
+    printf '1) 切换桌面 / RustDesk (%s)\n' "$(get_desktop_status)"
+    printf '2) 充电 / 旁路三态开关 (%s)\n' "$(get_charge_mode)"
+    printf '3) 电量与功耗详情 (%s)\n' "$(get_battery_brief)"
+    printf '4) 后置相机服务启停 (%s)\n' "$(get_cam_status)"
+    printf '5) 立即拍照 /snapshot\n'
+    printf '6) 射频与省电开关 (%s)\n' "$(get_rf_brief)"
+    printf '7) 音量控制二级菜单 (%s)\n' "$(get_vol_brief)"
+    printf '8) 系统状态总览\n'
+    printf '9) 电源与重启选项\n'
+    printf '0) 退出\n'
+    read -rp "请选择 [0-9]: " choice
+    case "$choice" in
+        1) toggle_desktop; read -rp "按回车继续..." _ ;;
+        2) cycle_charge_mode; read -rp "按回车继续..." _ ;;
+        3) show_battery_details; read -rp "按回车继续..." _ ;;
+        4) toggle_cam_service; read -rp "按回车继续..." _ ;;
+        5) take_snapshot; read -rp "按回车继续..." _ ;;
+        6) menu_rf ;;
+        7) menu_volume ;;
+        8) show_system_overview; read -rp "按回车继续..." _ ;;
+        9) menu_power ;;
+        0|q|Q) exit 0 ;;
+    esac
+done

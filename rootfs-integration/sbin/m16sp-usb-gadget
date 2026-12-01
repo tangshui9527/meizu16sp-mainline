@@ -1,0 +1,41 @@
+#!/bin/sh
+# Composite USB gadget for Meizu 16s Pro (m1973): ACM (serial) + NCM + RNDIS
+# Uses dedicated serial (m16sp-m1973) & MACs (02:16:73:...) to avoid colliding
+# with other connected development phones (e.g. Mi 6 / R11) on the same host.
+set -eu
+[ -d /sys/kernel/config ] || mount -t configfs configfs /sys/kernel/config
+G=/sys/kernel/config/usb_gadget/m16sp
+if [ -s "$G/UDC" ] && [ -n "$(cat "$G/UDC")" ]; then exit 0; fi
+mkdir -p "$G"
+printf '0x1d6b' > "$G/idVendor"
+printf '0x0104' > "$G/idProduct"
+printf '0x0200' > "$G/bcdUSB"
+mkdir -p "$G/strings/0x409" "$G/configs/c.1/strings/0x409"
+printf 'm16sp-m1973' > "$G/strings/0x409/serialnumber"
+printf 'Meizu' > "$G/strings/0x409/manufacturer"
+printf 'Meizu 16s Pro Debian 13 (ACM+NCM+RNDIS)' > "$G/strings/0x409/product"
+echo 'Composite' > "$G/configs/c.1/strings/0x409/configuration"
+echo 500 > "$G/configs/c.1/MaxPower"
+mkdir -p "$G/functions/acm.usb0" "$G/functions/ncm.usb0" "$G/functions/rndis.usb0"
+printf '02:16:73:00:00:01' > "$G/functions/ncm.usb0/dev_addr"
+printf '02:16:73:00:00:02' > "$G/functions/ncm.usb0/host_addr"
+printf '02:16:73:00:00:03' > "$G/functions/rndis.usb0/dev_addr"
+printf '02:16:73:00:00:04' > "$G/functions/rndis.usb0/host_addr"
+ln -sfn "$G/functions/acm.usb0"  "$G/configs/c.1/acm.usb0"
+ln -sfn "$G/functions/ncm.usb0"  "$G/configs/c.1/ncm.usb0"
+ln -sfn "$G/functions/rndis.usb0" "$G/configs/c.1/rndis.usb0"
+printf '1' > "$G/os_desc/use"
+printf '0xcd' > "$G/os_desc/b_vendor_code"
+printf 'MSFT100' > "$G/os_desc/qw_sign"
+printf 'RNDIS' > "$G/functions/rndis.usb0/os_desc/interface.rndis/compatible_id"
+printf '5162001' > "$G/functions/rndis.usb0/os_desc/interface.rndis/sub_compatible_id"
+ln -sfn "$G/configs/c.1" "$G/os_desc/c.1"
+UDC=""
+for i in $(seq 1 120); do
+    UDC=$(ls /sys/class/udc 2>/dev/null | head -1)
+    [ -n "$UDC" ] && break
+    sleep 1
+done
+[ -n "$UDC" ] && echo "$UDC" > "$G/UDC" && exit 0
+echo 'No UDC found after 120s' >&2
+exit 1

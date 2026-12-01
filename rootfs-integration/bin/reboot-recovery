@@ -1,0 +1,12 @@
+#!/bin/sh
+# Safe soft reboot into Recovery via misc partlabel + PM8150 PON mode-recovery (0x1)
+set -eu
+MISC=$(readlink -f /dev/disk/by-partlabel/misc 2>/dev/null || readlink -f /dev/block/bootdevice/by-name/misc 2>/dev/null || true)
+if [ -n "$MISC" ] && [ -b "$MISC" ]; then
+    printf "boot-recovery\0" | dd of="$MISC" bs=1 count=14 conv=notrunc 2>/dev/null || true
+fi
+sync
+if command -v systemctl >/dev/null 2>&1; then
+    exec systemctl reboot --reboot-argument=recovery
+fi
+exec python3 -c 'import ctypes; ctypes.CDLL(None).syscall(142, 0xfee1dead, 672274793, 0xa1b2c3d4, b"recovery\x00")'

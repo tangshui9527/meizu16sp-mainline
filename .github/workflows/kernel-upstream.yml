@@ -1,0 +1,190 @@
+name: kernel-upstream-build
+
+on:
+  push:
+    paths:
+      - '.github/workflows/kernel-upstream.yml'
+      - 'configs/**'
+      - 'dts/**'
+      - 'patches/**'
+      - 'initramfs/**'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Upstream Linux stable tag (default v7.3.7)'
+        required: false
+        default: 'v7.3.7'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      TAG: ${{ github.event.inputs.tag || 'v7.3.7' }}
+      CROSS_COMPILE: aarch64-linux-gnu-
+      ARCH: arm64
+    steps:
+      - name: Checkout project repo
+        uses: actions/checkout@v4
+
+      - name: Install build toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            flex bison bc libssl-dev libelf-dev cpio \
+            build-essential dwarves zstd python3 git curl
+
+      - name: Clone upstream Linux stable at tag
+        run: |
+          git clone --depth 1 --branch "$TAG" \
+            https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git kernel \
+            || git clone --depth 1 --branch "$TAG" \
+            https://github.com/gregkh/linux.git kernel
+          cd kernel && git rev-parse HEAD
+
+      - name: Apply patches and install Meizu 16s Pro (m1973) DTS
+        run: |
+          cd kernel
+          for P in ../patches/*.patch; do
+            echo "=== Checking & Applying $P ==="
+            git apply --check "$P"
+            git apply "$P"
+          done
+          cp ../dts/sm8150-meizu-m1973.dts arch/arm64/boot/dts/qcom/sm8150-meizu-m1973.dts
+
+      - name: Configure kernel (arm64 defconfig + m16sp.fragment)
+        run: |
+          cd kernel
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+          ./scripts/kconfig/merge_config.sh -m .config ../configs/m16sp.fragment
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          echo "=== Verifying critical headless & SM8150 config invariants ==="
+          grep -q '^CONFIG_USB_G_SERIAL=y$' .config
+          ! grep -q '^CONFIG_U_SERIAL_CONSOLE=y$' .config
+          grep -q '^CONFIG_CHARGER_QCOM_SMB2=m$' .config
+          grep -q '^CONFIG_BATTERY_QCOM_FG=m$' .config
+          grep -q '^CONFIG_REGULATOR_QCOM_PM8150L_DISP_BIAS=y$' .config
+          grep -q '^CONFIG_BACKLIGHT_QCOM_WLED=y$' .config
+          grep -q '^CONFIG_VIDEO_QCOM_CAMSS=m$' .config
+          grep -q '^CONFIG_VIDEO_IMX586=m$' .config
+          grep -q '^CONFIG_NFC_NXP_NCI_I2C=m$' .config
+          grep -q '^CONFIG_SCSI_UFS_QCOM=y$' .config
+          grep -q '^CONFIG_POWER_RESET_QCOM_PON=y$' .config
+          echo "All critical Kconfig invariants PASSED."
+
+      - name: Build Image, sm8150-meizu-m1973.dtb, and modules
+        run: |
+          cd kernel
+          make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            Image qcom/sm8150-meizu-m1973.dtb modules
+          KVER=$(make -s ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- kernelrelease)
+          echo "KVER=$KVER" > ../kver.txt
+          echo "Kernel release: $KVER"
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- INSTALL_MOD_PATH=../modules modules_install
+          # Strip debug symbols from modules for lean rootfs footprint
+          find ../modules -name '*.ko' -exec aarch64-linux-gnu-strip --strip-unneeded {} +
+          tar -czf ../modules.tar.gz -C ../modules lib
+          gzip -9 -c arch/arm64/boot/Image > Image.gz
+          cat Image.gz arch/arm64/boot/dts/qcom/sm8150-meizu-m1973.dtb > Image.gz-dtb
+          ls -lh arch/arm64/boot/Image arch/arm64/boot/dts/qcom/sm8150-meizu-m1973.dtb Image.gz-dtb ../modules.tar.gz
+
+      - name: Build musl-static BusyBox rescue initramfs & boot-rescue.img
+        run: |
+          mkdir -p initramfs-root/{bin,sbin,dev,proc,sys,tmp,run,etc,mnt,sys/kernel/config,sys/class}
+          python3 - <<'PYB'
+          import urllib.request, io, tarfile
+          base = "https://dl-cdn.alpinelinux.org/alpine"
+          rel = None
+          for cand in ["v3.23", "v3.22", "v3.21", "latest-stable"]:
+              try:
+                  urllib.request.urlopen(f"{base}/{cand}/main/aarch64/APKINDEX.tar.gz", timeout=20).read()
+                  rel = cand
+                  break
+              except Exception:
+                  pass
+          assert rel, "No reachable Alpine arm64 repository"
+          tf = tarfile.open(fileobj=io.BytesIO(
+              urllib.request.urlopen(f"{base}/{rel}/main/aarch64/APKINDEX.tar.gz").read()), mode="r:gz")
+          t = tf.extractfile("APKINDEX").read().decode()
+          fn = None
+          cur = {}
+          for line in t.splitlines():
+              if not line.strip():
+                  if cur.get("P") == "busybox-static" and cur.get("V"):
+                      fn = f"busybox-static-{cur['V']}.apk"
+                      break
+                  cur = {}
+              elif len(line) > 1 and line[1] == ":" and line[0] in "PV":
+                  cur[line[0]] = line[2:]
+          assert fn, "busybox-static package not found in APKINDEX"
+          blob = urllib.request.urlopen(f"{base}/{rel}/main/aarch64/{fn}").read()
+          i = blob.find(b"\x1f\x8b")
+          got = False
+          while i >= 0:
+              try:
+                  t2 = tarfile.open(fileobj=io.BytesIO(blob[i:]), mode="r:gz")
+                  for m in t2.getmembers():
+                      if m.name.endswith("busybox.static"):
+                          open("busybox-static-arm64", "wb").write(t2.extractfile(m).read())
+                          got = True
+                  if got:
+                      break
+              except Exception:
+                  pass
+              i = blob.find(b"\x1f\x8b", i + 1)
+          assert got, "Failed to extract busybox.static"
+          print("Extracted Alpine musl busybox-static:", rel, fn)
+          PYB
+          cp busybox-static-arm64 initramfs-root/bin/busybox
+          chmod 755 initramfs-root/bin/busybox
+          ln -sf busybox initramfs-root/bin/sh
+          for cmd in sleep echo cat ls mkdir mount mknod grep sync dd reboot ifconfig telnetd udhcpd cttyhack ps kill setsid dirname basename uname printf; do
+            ln -sf busybox "initramfs-root/bin/$cmd"
+          done
+          cp initramfs/init initramfs-root/init
+          chmod 755 initramfs-root/init
+          cp -r initramfs/etc/* initramfs-root/etc/
+          (cd initramfs-root && find . | cpio -o -H newc) | gzip -9 > initramfs-rescue.cpio.gz
+
+          git clone --depth 1 https://android.googlesource.com/platform/system/tools/mkbootimg mkbootimg-repo \
+            || git clone --depth 1 https://github.com/LineageOS/android_system_tools_mkbootimg mkbootimg-repo
+          python3 mkbootimg-repo/mkbootimg.py \
+            --kernel kernel/Image.gz-dtb \
+            --ramdisk initramfs-rescue.cpio.gz \
+            --base 0x00000000 \
+            --pagesize 4096 \
+            --kernel_offset 0x00008000 \
+            --ramdisk_offset 0x01000000 \
+            --tags_offset 0x00000100 \
+            --board msmnile \
+            --cmdline "clk_ignore_unused console=ttyMSM0,115200n8 msm.separate_gpu_kms=1 panic=10 loglevel=7" \
+            --output boot-rescue.img
+          ls -lh initramfs-rescue.cpio.gz boot-rescue.img
+
+      - name: Collect artifacts & SHA-256 manifest
+        run: |
+          mkdir -p out
+          source kver.txt
+          cp kernel/arch/arm64/boot/Image out/
+          cp kernel/arch/arm64/boot/dts/qcom/sm8150-meizu-m1973.dtb out/
+          cp kernel/Image.gz-dtb out/
+          cp kernel/.config "out/config-${KVER}"
+          cp modules.tar.gz out/
+          cp initramfs-rescue.cpio.gz out/
+          cp boot-rescue.img out/
+          cp kver.txt out/
+          git -C kernel rev-parse HEAD > out/kernel-commit.txt
+          {
+            echo "target: Meizu 16s Pro (m1973 / SM8150-AC)"
+            echo "upstream_tag: $TAG"
+            echo "kernel_release: $KVER"
+            echo "merged_usr_note: extract modules.tar.gz strictly to /usr/ (tar -xzf modules.tar.gz -C /usr/)"
+          } > out/MANIFEST.txt
+          (cd out && sha256sum * | grep -v MANIFEST.txt) >> out/MANIFEST.txt
+          cat out/MANIFEST.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m16sp-kernel-${{ env.TAG }}
+          path: out/

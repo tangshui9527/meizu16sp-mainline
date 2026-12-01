@@ -1,0 +1,252 @@
+name: rootfs-debian13-build
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_tag:
+        description: 'Kernel artifact tag to consume (default v7.3.7)'
+        required: false
+        default: 'v7.3.7'
+      initial_password:
+        description: 'Temporary initial password for root/m16sp (CHANGE ON FIRST LOGIN)'
+        required: false
+        default: 'meizu16sp'
+  workflow_run:
+    workflows: ["kernel-upstream-build"]
+    types: [completed]
+
+jobs:
+  rootfs:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      KERNEL_TAG: ${{ github.event.inputs.kernel_tag || 'v7.3.7' }}
+      ROOT_UUID: 19738150-1650-4a85-8550-202612011973
+      INITIAL_PW: ${{ github.event.inputs.initial_password || 'meizu16sp' }}
+    steps:
+      - name: Checkout project repo
+        uses: actions/checkout@v4
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mmdebstrap binfmt-support arch-test \
+            e2fsprogs android-sdk-libsparse-utils \
+            debian-archive-keyring jq cpio \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross linux-libc-dev-arm64-cross
+          sudo apt-get install -y --no-install-recommends qemu-user-static \
+            || sudo apt-get install -y --no-install-recommends qemu-user-binfmt
+
+      - name: Download latest kernel artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RUN_ID=$(gh run list -R "$GITHUB_REPOSITORY" --workflow kernel-upstream.yml --status success -L 1 --json databaseId --jq '.[0].databaseId')
+          test -n "$RUN_ID" && [ "$RUN_ID" != "null" ] || { echo "No successful kernel-upstream.yml run found"; exit 1; }
+          echo "Downloading kernel artifacts from run $RUN_ID..."
+          gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -D kernel-artifacts-raw
+          mkdir -p kernel-artifacts
+          find kernel-artifacts-raw -type f -exec cp {} kernel-artifacts/ \;
+          test -f kernel-artifacts/modules.tar.gz
+          test -f kernel-artifacts/Image.gz-dtb
+          ls -lh kernel-artifacts/
+
+      - name: Cross-compile m16sp-cam-snap (ARM64 C V4L2 capture tool)
+        run: |
+          aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror \
+            -o m16sp-cam-snap rootfs-integration/camera/m16sp-cam-snap.c -lm
+          file m16sp-cam-snap
+          ls -lh m16sp-cam-snap
+
+      - name: Bootstrap Debian 13 (Trixie) ARM64 rootfs via mmdebstrap
+        run: |
+          sudo mmdebstrap --arch=arm64 --variant=apt --mode=sudo \
+            --include="systemd,systemd-sysv,dbus,openssh-server,network-manager,wpasupplicant,initramfs-tools,e2fsprogs,python3,chrony,kmod,sudo,ca-certificates,iproute2,iputils-ping,udev,nano,udhcpd,locales,login,util-linux,bash-completion,curl,wget,htop,fake-hwclock,rfkill,iw,v4l-utils,libjpeg-turbo-progs" \
+            trixie rootfs http://deb.debian.org/debian
+          # Install Qualcomm remoteproc/BT/Audio/AP/X11-dummy packages available in trixie
+          sudo chroot rootfs /bin/sh -c '
+            DEBIAN_FRONTEND=noninteractive apt-get update -qq &&
+            for p in qrtr pd-mapper rmtfs tqftpserv bluez alsa-utils bluez-alsa-utils i2c-tools hostapd dnsmasq-base nginx psmisc xserver-xorg-video-dummy; do
+              apt-get install -y --no-install-recommends $p || echo "SKIP: $p unavailable in trixie";
+            done'
+          # Headless invariant: ensure hostapd, lightdm, rustdesk are NEVER auto-enabled at boot
+          sudo rm -f rootfs/etc/systemd/system/multi-user.target.wants/hostapd.service
+          sudo rm -f rootfs/etc/systemd/system/display-manager.service
+          sudo rm -f rootfs/etc/systemd/system/multi-user.target.wants/lightdm.service
+          sudo rm -f rootfs/etc/systemd/system/multi-user.target.wants/rustdesk.service
+
+      - name: Integrate Meizu 16s Pro headless configuration & services
+        run: |
+          sudo cp rootfs-integration/fstab    rootfs/etc/fstab
+          sudo cp rootfs-integration/hostname rootfs/etc/hostname
+          sudo cp rootfs-integration/hosts    rootfs/etc/hosts
+
+          sudo mkdir -p rootfs/etc/NetworkManager/system-connections rootfs/etc/NetworkManager/conf.d
+          sudo cp rootfs-integration/NetworkManager/m16sp-usb.nmconnection rootfs/etc/NetworkManager/system-connections/
+          sudo chmod 600 rootfs/etc/NetworkManager/system-connections/m16sp-usb.nmconnection
+          sudo cp rootfs-integration/NetworkManager/99-m16sp-ncm-mac.conf rootfs/etc/NetworkManager/conf.d/
+          sudo cp rootfs-integration/NetworkManager/00-mac-clamping.conf rootfs/etc/NetworkManager/conf.d/
+          sudo cp rootfs-integration/NetworkManager/disable-powersave.conf rootfs/etc/NetworkManager/conf.d/
+
+          sudo mkdir -p rootfs/etc/modprobe.d rootfs/etc/modules-load.d rootfs/etc/tmpfiles.d \
+            rootfs/etc/udev/rules.d rootfs/etc/systemd/system.conf.d rootfs/etc/sysctl.d \
+            rootfs/etc/ssh/sshd_config.d rootfs/etc/systemd/journald.conf.d rootfs/etc/apt/apt.conf.d
+          sudo cp rootfs-integration/modprobe.d/*     rootfs/etc/modprobe.d/
+          sudo cp rootfs-integration/modules-load.d/* rootfs/etc/modules-load.d/
+          sudo cp rootfs-integration/tmpfiles.d/*     rootfs/etc/tmpfiles.d/
+          sudo cp rootfs-integration/udev/rules.d/*   rootfs/etc/udev/rules.d/
+          sudo cp rootfs-integration/sysctl.d/*       rootfs/etc/sysctl.d/
+          sudo cp rootfs-integration/apt/apt.conf.d/* rootfs/etc/apt/apt.conf.d/
+          sudo cp rootfs-integration/systemd/10-fast-reboot.conf      rootfs/etc/systemd/system.conf.d/
+          sudo cp rootfs-integration/systemd/journald-size-limit.conf rootfs/etc/systemd/journald.conf.d/
+
+          # Locale
+          sudo sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' rootfs/etc/locale.gen || true
+          sudo chroot rootfs locale-gen || true
+          sudo chroot rootfs update-locale LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 || true
+          sudo mkdir -p rootfs/etc/profile.d
+          sudo cp rootfs-integration/profile.d/00-locale.sh rootfs/etc/profile.d/
+
+          # Users (temporary initial credentials; NO personal keys baked into repo)
+          sudo chroot rootfs /bin/bash -c "
+            echo root:$INITIAL_PW | chpasswd
+            if ! id m16sp >/dev/null 2>&1; then useradd -m -s /bin/bash m16sp; fi
+            echo m16sp:$INITIAL_PW | chpasswd
+            usermod -aG sudo,video,audio,render,plugdev m16sp 2>/dev/null || usermod -aG sudo m16sp"
+          sudo cp rootfs-integration/sudoers-m16sp rootfs/etc/sudoers.d/m16sp
+          sudo chmod 440 rootfs/etc/sudoers.d/m16sp
+
+          # SSH fresh host keys on first boot
+          sudo sh -c 'rm -f rootfs/etc/ssh/ssh_host_*'
+          sudo mkdir -p rootfs/etc/systemd/system/ssh.service.d
+          sudo cp rootfs-integration/ssh/ssh-keygen-override.conf rootfs/etc/systemd/system/ssh.service.d/override.conf
+          sudo cp rootfs-integration/ssh/keepalive.conf           rootfs/etc/ssh/sshd_config.d/
+          sudo cp rootfs-integration/ssh/10-interactive-fast.conf rootfs/etc/ssh/sshd_config.d/
+
+          # Binaries, console menu (m16sp + meizu alias), camera snap binary, and tools
+          sudo mkdir -p rootfs/usr/local/bin rootfs/usr/local/sbin
+          sudo cp m16sp-cam-snap rootfs/usr/local/bin/m16sp-cam-snap
+          sudo chmod 755 rootfs/usr/local/bin/m16sp-cam-snap
+          sudo cp rootfs-integration/bin/*  rootfs/usr/local/bin/
+          sudo cp rootfs-integration/sbin/* rootfs/usr/local/sbin/
+          sudo cp tools/device-healthcheck.sh rootfs/usr/local/bin/m16sp-healthcheck
+          sudo cp tools/flash-boot-safe.sh    rootfs/usr/local/sbin/m16sp-flash-boot-safe
+          sudo chmod 755 rootfs/usr/local/bin/* rootfs/usr/local/sbin/*
+          sudo ln -sf m16sp rootfs/usr/local/bin/meizu
+          sudo ln -sf reboot-fastboot rootfs/usr/local/bin/reboot-bootloader
+
+          # Fallback AP, Captive Portal, X11 dummy, LightDM autologin, ALSA UCM2 skeleton
+          sudo mkdir -p rootfs/etc/hostapd rootfs/etc/m16sp-fallback \
+            rootfs/etc/nginx/sites-available rootfs/etc/nginx/sites-enabled \
+            rootfs/etc/X11/xorg.conf.d rootfs/etc/lightdm/lightdm.conf.d \
+            rootfs/usr/share/alsa/ucm2/Qualcomm/sm8150 rootfs/usr/share/alsa/ucm2/conf.d/sm8150
+          sudo cp rootfs-integration/hostapd/*        rootfs/etc/hostapd/
+          sudo cp rootfs-integration/m16sp-fallback/* rootfs/etc/m16sp-fallback/
+          sudo cp rootfs-integration/nginx/*          rootfs/etc/nginx/sites-available/
+          sudo ln -sf /etc/nginx/sites-available/wifi-portal rootfs/etc/nginx/sites-enabled/wifi-portal
+          sudo rm -f rootfs/etc/nginx/sites-enabled/default
+          sudo cp rootfs-integration/X11/xorg.conf.d/*      rootfs/etc/X11/xorg.conf.d/
+          sudo cp rootfs-integration/lightdm/lightdm.conf.d/* rootfs/etc/lightdm/lightdm.conf.d/
+          sudo cp rootfs-integration/alsa/asound.conf       rootfs/etc/asound.conf
+          sudo cp rootfs-integration/alsa/ucm2/*            rootfs/usr/share/alsa/ucm2/Qualcomm/sm8150/
+          sudo ln -sf ../../Qualcomm/sm8150/meizu-m1973.conf rootfs/usr/share/alsa/ucm2/conf.d/sm8150/meizu-m1973.conf
+          sudo cp rootfs-integration/udhcpd.conf            rootfs/etc/udhcpd.conf
+
+          # Systemd services
+          sudo mkdir -p rootfs/etc/systemd/system/multi-user.target.wants \
+            rootfs/etc/systemd/system/bluetooth.target.wants \
+            rootfs/etc/systemd/system/getty.target.wants \
+            rootfs/etc/systemd/system/rmtfs.service.d \
+            rootfs/etc/systemd/system/serial-getty@ttyGS0.service.d
+          sudo cp rootfs-integration/systemd/*.service rootfs/etc/systemd/system/
+          sudo cp rootfs-integration/systemd/rmtfs.service.d/override.conf rootfs/etc/systemd/system/rmtfs.service.d/
+          sudo cp rootfs-integration/systemd/serial-getty@ttyGS0.service.d/override.conf rootfs/etc/systemd/system/serial-getty@ttyGS0.service.d/
+
+          for unit in m16sp-usb-gadget m16sp-grow-rootfs m16sp-battery-guard m16sp-wifi-manager m16sp-bluetooth remoteproc-mss remoteproc-pas; do
+            sudo ln -sf "/etc/systemd/system/${unit}.service" "rootfs/etc/systemd/system/multi-user.target.wants/${unit}.service"
+          done
+          # Note: m16sp-cam-http.service is installed and started on demand (or enabled by user via m16sp menu #4)
+          sudo ln -sf /etc/systemd/system/m16sp-bluetooth.service rootfs/etc/systemd/system/bluetooth.target.wants/m16sp-bluetooth.service
+          sudo ln -sf /usr/lib/systemd/system/ssh.service              rootfs/etc/systemd/system/multi-user.target.wants/ssh.service
+          sudo ln -sf /usr/lib/systemd/system/NetworkManager.service   rootfs/etc/systemd/system/multi-user.target.wants/NetworkManager.service
+          sudo ln -sf /usr/lib/systemd/system/chrony.service           rootfs/etc/systemd/system/multi-user.target.wants/chrony.service
+          sudo ln -sf /usr/lib/systemd/system/wpa_supplicant.service   rootfs/etc/systemd/system/multi-user.target.wants/wpa_supplicant.service
+          sudo ln -sf /usr/lib/systemd/system/serial-getty@.service    rootfs/etc/systemd/system/getty.target.wants/serial-getty@ttyGS0.service
+          sudo sh -c 'echo "MODULES=most" > rootfs/etc/initramfs-tools/conf.d/m16sp'
+
+      - name: Install kernel modules strictly under /usr/ (Debian 13 merged-usr safe) & depmod
+        run: |
+          KVER=$(tar -tzf kernel-artifacts/modules.tar.gz | sed -nE 's|^lib/modules/([^/]+)/.*|\1|p' | head -1)
+          test -n "$KVER" || { echo "Cannot derive KVER from modules.tar.gz"; exit 1; }
+          echo "Installing kernel modules for $KVER strictly into rootfs/usr/ ..."
+          # Enforce merged-usr safety: /lib must remain a symlink to usr/lib
+          test -L rootfs/lib
+          sudo tar -xzf kernel-artifacts/modules.tar.gz -C rootfs/usr/
+          test -L rootfs/lib
+          sudo mkdir -p rootfs/usr/lib/firmware/qcom/sm8150/meizu/m1973 \
+            rootfs/usr/lib/firmware/ath10k/WCN3990/hw1.0 \
+            rootfs/usr/lib/firmware/qca
+          sudo chroot rootfs depmod -a "$KVER"
+          sudo mkdir -p rootfs/boot
+          sudo cp kernel-artifacts/Image rootfs/boot/vmlinuz-"$KVER"
+          sudo cp kernel-artifacts/sm8150-meizu-m1973.dtb rootfs/boot/sm8150-meizu-m1973.dtb
+
+      - name: Build Debian initramfs & pack boot-debian.img
+        run: |
+          KVER=$(tar -tzf kernel-artifacts/modules.tar.gz | sed -nE 's|^lib/modules/([^/]+)/.*|\1|p' | head -1)
+          sudo chroot rootfs update-initramfs -c -k "$KVER"
+          ls -lh rootfs/boot/initrd.img-"$KVER"
+          git clone --depth 1 https://android.googlesource.com/platform/system/tools/mkbootimg mkbootimg-repo \
+            || git clone --depth 1 https://github.com/LineageOS/android_system_tools_mkbootimg mkbootimg-repo
+          python3 mkbootimg-repo/mkbootimg.py \
+            --kernel kernel-artifacts/Image.gz-dtb \
+            --ramdisk rootfs/boot/initrd.img-"$KVER" \
+            --base 0x00000000 \
+            --pagesize 4096 \
+            --kernel_offset 0x00008000 \
+            --ramdisk_offset 0x01000000 \
+            --tags_offset 0x00000100 \
+            --board msmnile \
+            --cmdline "clk_ignore_unused console=ttyMSM0,115200n8 msm.separate_gpu_kms=1 root=UUID=$ROOT_UUID rw rootwait fsckfix=y panic=10 loglevel=7" \
+            --output boot-debian.img
+          ls -lh boot-debian.img
+
+      - name: Build ext4 rootfs image & convert to sparse userdata-debian.simg
+        run: |
+          sudo mke2fs -F -q -b 4096 -U "$ROOT_UUID" -I 256 \
+            -O extents,64bit,metadata_csum -E lazy_itable_init=0 \
+            -d rootfs/ rootfs.img 6G
+          sudo e2fsck -f -y rootfs.img >/dev/null 2>&1 || true
+          img2simg rootfs.img userdata-debian.simg 4096 \
+            || img2simg -b 4096 rootfs.img userdata-debian.simg
+          ls -lh rootfs.img userdata-debian.simg
+
+      - name: Collect artifacts & SHA-256 manifest
+        run: |
+          mkdir -p out
+          cp boot-debian.img out/
+          cp kernel-artifacts/boot-rescue.img out/
+          cp userdata-debian.simg out/
+          cp kernel-artifacts/sm8150-meizu-m1973.dtb out/
+          cp kernel-artifacts/modules.tar.gz out/
+          KVER=$(tar -tzf kernel-artifacts/modules.tar.gz | sed -nE 's|^lib/modules/([^/]+)/.*|\1|p' | head -1)
+          {
+            echo "target: Meizu 16s Pro (m1973 / SM8150-AC)"
+            echo "kernel: $KVER (upstream $KERNEL_TAG)"
+            echo "rootfs: Debian 13 (Trixie) ARM64 headless"
+            echo "root_uuid: $ROOT_UUID"
+            echo "usb_ncm: 172.16.73.1/24 (serial: m16sp-m1973)"
+            echo "usb_serial: /dev/ttyGS0 (passwordless root rescue console)"
+            echo "camera_http: :8088 (/health, /snapshot, / web preview; zero idle power)"
+            echo "desktop_default: lightdm & rustdesk DISABLED at boot (on-demand via m16sp)"
+            echo "firmware_note: extract stock Flyme firmware on device with tools/extract-stock-firmware.sh"
+          } > out/MANIFEST.txt
+          (cd out && sha256sum * | grep -v MANIFEST.txt) >> out/MANIFEST.txt
+          cat out/MANIFEST.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m16sp-debian13-rootfs
+          path: out/

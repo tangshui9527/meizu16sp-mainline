@@ -1,0 +1,12 @@
+[Unit]
+Description=Boot Qualcomm SM8150 Modem/Wi-Fi Remoteproc (MPSS)
+After=rmtfs.service pd-mapper.service qrtr-ns.service
+Wants=rmtfs.service pd-mapper.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'for r in /sys/class/remoteproc/remoteproc*; do [ -f "$r/name" ] && grep -qE "mss|modem|4080000" "$r/name" && [ "$(cat "$r/state")" = "offline" ] && echo start > "$r/state" || true; done'
+
+[Install]
+WantedBy=multi-user.target

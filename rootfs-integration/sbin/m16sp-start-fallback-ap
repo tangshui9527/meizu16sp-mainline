@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+mkdir -p /var/lib/m16sp-wifi /etc/NetworkManager/conf.d
+echo rescue > /var/lib/m16sp-wifi/mode
+printf '[keyfile]\nunmanaged-devices=interface-name:wlan0\n' > /etc/NetworkManager/conf.d/99-unmanage-wlan0.conf
+sync
+exec systemctl reboot

@@ -1,0 +1,308 @@
+From 1614ff26f3afa70f594e0e7fa42bc8fe5a45d969 Mon Sep 17 00:00:00 2001
+From: Meizu 16s Pro Mainline <m16sp-mainline@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 23:24:59 +0800
+Subject: [PATCH] regulator: add Qualcomm PM8150L OLEDB/AB/IBB/LCDB display
+ bias driver for headless power-down
+
+---
+ drivers/regulator/Kconfig                  |  10 +-
+ drivers/regulator/Makefile                 |   1 +
+ drivers/regulator/qcom-pm8150l-disp-bias.c | 254 +++++++++++++++++++++
+ 3 files changed, 264 insertions(+), 1 deletion(-)
+ create mode 100644 drivers/regulator/qcom-pm8150l-disp-bias.c
+
+diff --git a/drivers/regulator/Kconfig b/drivers/regulator/Kconfig
+index 9e4d3b8..d3b039d 100644
+--- a/drivers/regulator/Kconfig
++++ b/drivers/regulator/Kconfig
+@@ -1892,7 +1892,15 @@ config REGULATOR_QCOM_LABIBB
+ 	depends on SPMI || COMPILE_TEST
+ 	help
+ 	  This driver supports Qualcomm's LAB/IBB regulators present on the
+-	  Qualcomm's PMIC chip pmi8998. QCOM LAB and IBB are SPMI
++	  Qualcomm's PMIC chip pmi8998.
++
++config REGULATOR_QCOM_PM8150L_DISP_BIAS
++	tristate "Qualcomm PM8150L AMOLED/LCDB display bias regulator support"
++	depends on SPMI || COMPILE_TEST
++	help
++	  This driver supports Qualcomm PM8150L OLEDB, AB, IBB, and LCDB
++	  display boost/bias peripherals so Linux can cleanly control or
++	  power down bootloader-enabled display rails on headless boards. QCOM LAB and IBB are SPMI
+ 	  based PMIC implementations. LAB can be used as positive
+ 	  boost regulator and IBB can be used as a negative boost regulator
+ 	  for LCD display panel.
+diff --git a/drivers/regulator/Makefile b/drivers/regulator/Makefile
+index 5a764ce..bb08cf6 100644
+--- a/drivers/regulator/Makefile
++++ b/drivers/regulator/Makefile
+@@ -121,6 +121,7 @@ obj-$(CONFIG_REGULATOR_MT6380)	+= mt6380-regulator.o
+ obj-$(CONFIG_REGULATOR_MT6397)	+= mt6397-regulator.o
+ obj-$(CONFIG_REGULATOR_MTK_DVFSRC) += mtk-dvfsrc-regulator.o
+ obj-$(CONFIG_REGULATOR_QCOM_LABIBB) += qcom-labibb-regulator.o
++obj-$(CONFIG_REGULATOR_QCOM_PM8150L_DISP_BIAS) += qcom-pm8150l-disp-bias.o
+ obj-$(CONFIG_REGULATOR_QCOM_PM8008) += qcom-pm8008-regulator.o
+ obj-$(CONFIG_REGULATOR_QCOM_REFGEN) += qcom-refgen-regulator.o
+ obj-$(CONFIG_REGULATOR_QCOM_RPM) += qcom_rpm-regulator.o
+diff --git a/drivers/regulator/qcom-pm8150l-disp-bias.c b/drivers/regulator/qcom-pm8150l-disp-bias.c
+new file mode 100644
+index 0000000..3950fa7
+--- /dev/null
++++ b/drivers/regulator/qcom-pm8150l-disp-bias.c
+@@ -0,0 +1,254 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Qualcomm PM8150L Display Bias (OLEDB / AB / IBB / LCDB) Regulator Driver
++ *
++ * Allows the kernel to take ownership of PM8150L SPMI display boost/bias
++ * peripherals initialized by the bootloader (ABL) and cleanly disable and
++ * discharge them on headless devices with no physical panel attached.
++ */
++
++#include <linux/bitops.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/of_address.h>
++#include <linux/platform_device.h>
++#include <linux/regmap.h>
++#include <linux/regulator/driver.h>
++#include <linux/regulator/of_regulator.h>
++
++#define REG_PERPH_TYPE			0x04
++#define PERPH_TYPE_IBB			0x20
++#define PERPH_TYPE_AB			0x24
++#define PERPH_TYPE_OLEDB		0x2c
++#define PERPH_TYPE_LCDB			0x2e
++
++#define REG_MODULE_RDY			0x45
++#define MODULE_RDY_BIT			BIT(7)
++
++#define REG_ENABLE_CTL			0x46
++#define ENABLE_CTL_BIT			BIT(7)
++
++/* OLEDB SWIRE / external pin control registers */
++#define OLEDB_EXT_PIN_CTL		0x47
++#define OLEDB_EXT_PIN_CTL_BIT		BIT(7)
++#define OLEDB_SWIRE_CTL			0x48
++#define OLEDB_SWIRE_VOUT_UPD_BIT	BIT(6)
++#define OLEDB_SWIRE_PD_UPD_BIT		BIT(7)
++
++/* Active pull-down control registers */
++#define IBB_PD_CTL			0x47
++#define IBB_PD_CTL_EN_BIT		BIT(7)
++#define AB_LDO_PD_CTL			0x78
++#define AB_LDO_PD_CTL_EN_BIT		BIT(7)
++
++struct pm8150l_disp_rail {
++	struct device *dev;
++	struct regmap *regmap;
++	u32 base;
++	u8 perph_type;
++	struct regulator_desc desc;
++	struct regulator_dev *rdev;
++};
++
++static int pm8150l_disp_is_enabled(struct regulator_dev *rdev)
++{
++	struct pm8150l_disp_rail *rail = rdev_get_drvdata(rdev);
++	unsigned int val;
++	int ret;
++
++	ret = regmap_read(rail->regmap, rail->base + REG_ENABLE_CTL, &val);
++	if (ret < 0)
++		return ret;
++
++	return !!(val & ENABLE_CTL_BIT);
++}
++
++static int pm8150l_disp_enable(struct regulator_dev *rdev)
++{
++	struct pm8150l_disp_rail *rail = rdev_get_drvdata(rdev);
++	int ret;
++
++	ret = regmap_update_bits(rail->regmap, rail->base + REG_MODULE_RDY,
++				 MODULE_RDY_BIT, MODULE_RDY_BIT);
++	if (ret < 0)
++		return ret;
++
++	return regmap_update_bits(rail->regmap, rail->base + REG_ENABLE_CTL,
++				  ENABLE_CTL_BIT, ENABLE_CTL_BIT);
++}
++
++static int pm8150l_disp_disable_hw(struct pm8150l_disp_rail *rail)
++{
++	int ret;
++
++	switch (rail->perph_type) {
++	case PERPH_TYPE_OLEDB:
++		/* Release external/SWIRE pin control so software can shut OLEDB down */
++		regmap_update_bits(rail->regmap, rail->base + OLEDB_EXT_PIN_CTL,
++				   OLEDB_EXT_PIN_CTL_BIT, 0);
++		regmap_update_bits(rail->regmap, rail->base + OLEDB_SWIRE_CTL,
++				   OLEDB_SWIRE_VOUT_UPD_BIT | OLEDB_SWIRE_PD_UPD_BIT, 0);
++		break;
++	case PERPH_TYPE_AB:
++		/* Enable active pull-down so ELVDD discharges cleanly */
++		regmap_update_bits(rail->regmap, rail->base + AB_LDO_PD_CTL,
++				   AB_LDO_PD_CTL_EN_BIT, AB_LDO_PD_CTL_EN_BIT);
++		break;
++	case PERPH_TYPE_IBB:
++		/* Enable active pull-down so ELVSS discharges cleanly */
++		regmap_update_bits(rail->regmap, rail->base + IBB_PD_CTL,
++				   IBB_PD_CTL_EN_BIT, IBB_PD_CTL_EN_BIT);
++		break;
++	default:
++		break;
++	}
++
++	ret = regmap_update_bits(rail->regmap, rail->base + REG_ENABLE_CTL,
++				 ENABLE_CTL_BIT, 0);
++	if (ret < 0)
++		return ret;
++
++	return regmap_update_bits(rail->regmap, rail->base + REG_MODULE_RDY,
++				  MODULE_RDY_BIT, 0);
++}
++
++static int pm8150l_disp_disable(struct regulator_dev *rdev)
++{
++	struct pm8150l_disp_rail *rail = rdev_get_drvdata(rdev);
++
++	return pm8150l_disp_disable_hw(rail);
++}
++
++static const struct regulator_ops pm8150l_disp_ops = {
++	.is_enabled = pm8150l_disp_is_enabled,
++	.enable = pm8150l_disp_enable,
++	.disable = pm8150l_disp_disable,
++};
++
++struct pm8150l_disp_spec {
++	const char *name;
++	u8 expected_type;
++};
++
++static const struct pm8150l_disp_spec pm8150l_disp_specs[] = {
++	{ "ibb",   PERPH_TYPE_IBB   },
++	{ "ab",    PERPH_TYPE_AB    },
++	{ "oledb", PERPH_TYPE_OLEDB },
++	{ "lcdb",  PERPH_TYPE_LCDB  },
++};
++
++static int pm8150l_disp_bias_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct regmap *regmap;
++	bool force_disable;
++	int registered = 0;
++	int i;
++
++	regmap = dev_get_regmap(dev->parent, NULL);
++	if (!regmap)
++		return dev_err_probe(dev, -ENODEV, "parent SPMI regmap not found\n");
++
++	force_disable = of_property_read_bool(dev->of_node,
++					      "qcom,headless-force-disable");
++
++	/*
++	 * Register in power-down-safe order: IBB -> AB -> OLEDB -> LCDB so
++	 * negative/positive AMOLED rails turn off before the boost converter.
++	 */
++	for (i = 0; i < ARRAY_SIZE(pm8150l_disp_specs); i++) {
++		const struct pm8150l_disp_spec *spec = &pm8150l_disp_specs[i];
++		struct device_node *child;
++		struct pm8150l_disp_rail *rail;
++		struct regulator_config cfg = {};
++		const __be32 *addr;
++		unsigned int type = 0, en = 0;
++		u32 base;
++		int ret;
++
++		child = NULL;
++		for_each_available_child_of_node(dev->of_node, child) {
++			if (of_node_name_eq(child, spec->name))
++				break;
++		}
++		if (!child)
++			continue;
++
++		addr = of_get_address(child, 0, NULL, NULL);
++		if (!addr) {
++			of_node_put(child);
++			continue;
++		}
++		base = be32_to_cpu(*addr);
++
++		ret = regmap_read(regmap, base + REG_PERPH_TYPE, &type);
++		if (ret < 0 || type != spec->expected_type) {
++			dev_info(dev, "skipping %s@%x (type=0x%02x, expected 0x%02x)\n",
++				 spec->name, base, type, spec->expected_type);
++			of_node_put(child);
++			continue;
++		}
++
++		rail = devm_kzalloc(dev, sizeof(*rail), GFP_KERNEL);
++		if (!rail) {
++			of_node_put(child);
++			return -ENOMEM;
++		}
++
++		rail->dev = dev;
++		rail->regmap = regmap;
++		rail->base = base;
++		rail->perph_type = type;
++
++		rail->desc.name = spec->name;
++		rail->desc.of_match = spec->name;
++		rail->desc.type = REGULATOR_VOLTAGE;
++		rail->desc.owner = THIS_MODULE;
++		rail->desc.ops = &pm8150l_disp_ops;
++
++		if (force_disable) {
++			if (!regmap_read(regmap, base + REG_ENABLE_CTL, &en) &&
++			    (en & ENABLE_CTL_BIT)) {
++				dev_info(dev,
++					 "headless: disabling bootloader-active %s@0x%x\n",
++					 spec->name, base);
++				pm8150l_disp_disable_hw(rail);
++			}
++		}
++
++		cfg.dev = dev;
++		cfg.of_node = child;
++		cfg.driver_data = rail;
++		cfg.init_data = of_get_regulator_init_data(dev, child, &rail->desc);
++
++		rail->rdev = devm_regulator_register(dev, &rail->desc, &cfg);
++		of_node_put(child);
++		if (IS_ERR(rail->rdev)) {
++			dev_warn(dev, "failed to register %s: %ld\n",
++				 spec->name, PTR_ERR(rail->rdev));
++			continue;
++		}
++
++		registered++;
++	}
++
++	dev_info(dev, "registered %d PM8150L display bias rail(s)%s\n",
++		 registered, force_disable ? " (headless force-disable)" : "");
++	return 0;
++}
++
++static const struct of_device_id pm8150l_disp_bias_match[] = {
++	{ .compatible = "qcom,pm8150l-disp-bias" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, pm8150l_disp_bias_match);
++
++static struct platform_driver pm8150l_disp_bias_driver = {
++	.probe = pm8150l_disp_bias_probe,
++	.driver = {
++		.name = "qcom-pm8150l-disp-bias",
++		.of_match_table = pm8150l_disp_bias_match,
++	},
++};
++module_platform_driver(pm8150l_disp_bias_driver);
++
++MODULE_DESCRIPTION("Qualcomm PM8150L OLEDB/AB/IBB/LCDB Display Bias Regulator Driver");
++MODULE_LICENSE("GPL");

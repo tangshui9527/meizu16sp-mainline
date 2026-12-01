@@ -1,0 +1,12 @@
+[Unit]
+Description=Boot Qualcomm SM8150 PAS Remoteprocs (ADSP / CDSP / SLPI)
+After=remoteproc-mss.service tqftpserv.service
+Wants=tqftpserv.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'for r in /sys/class/remoteproc/remoteproc*; do [ -f "$r/state" ] && [ "$(cat "$r/state")" = "offline" ] && echo start > "$r/state" || true; done'
+
+[Install]
+WantedBy=multi-user.target

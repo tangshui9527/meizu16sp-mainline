@@ -1,0 +1,11 @@
+#!/bin/sh
+# One-shot online ext4 rootfs expansion on first boot (userdata partition)
+set -eu
+STAMP=/var/lib/m16sp/rootfs-grown
+[ -f "$STAMP" ] && exit 0
+ROOT_DEV=$(findmnt -n -o SOURCE / || true)
+if [ -b "$ROOT_DEV" ]; then
+    resize2fs "$ROOT_DEV" || true
+    mkdir -p /var/lib/m16sp
+    date -u +%Y-%m-%dT%H:%M:%SZ > "$STAMP"
+fi
