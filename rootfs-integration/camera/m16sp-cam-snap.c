@@ -267,6 +267,8 @@ int main(int argc, char **argv)
 		return 7;
 	}
 
+	int rc = 7;
+
 	for (uint32_t i = 0; i < req.count; i++) {
 		struct v4l2_buffer b;
 		struct v4l2_plane planes[1];
@@ -303,7 +305,7 @@ int main(int argc, char **argv)
 		goto err_cleanup;
 	}
 
-	int rc = 0;
+	rc = 0;
 	for (int f = 0; f <= skip_frames; f++) {
 		fd_set fds;
 		struct timeval tv = { .tv_sec = 5, .tv_usec = 0 };
