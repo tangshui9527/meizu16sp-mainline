@@ -9,10 +9,11 @@ SRC_ROOT="${1:-/mnt/stock}"
 DST_FW="${2:-/usr/lib/firmware}"
 
 M1973_DIR="${DST_FW}/qcom/sm8150/meizu/m1973"
+QCOM_DIR="${DST_FW}/qcom"
 WCN_DIR="${DST_FW}/ath10k/WCN3990/hw1.0"
 QCA_DIR="${DST_FW}/qca"
 
-mkdir -p "$M1973_DIR" "$WCN_DIR" "$QCA_DIR"
+mkdir -p "$M1973_DIR" "$WCN_DIR" "$QCA_DIR" "$QCOM_DIR"
 
 echo "=== Extracting Meizu 16s Pro (m1973) firmware from ${SRC_ROOT} -> ${DST_FW} ==="
 
@@ -33,9 +34,17 @@ copy_glob() {
 # 1. GPU (Adreno 640 ZAP shader + SQE/GMU), Remoteproc (ADSP/CDSP/SLPI/MPSS/Venus/IPA)
 for base in "${SRC_ROOT}/firmware_mnt/image" "${SRC_ROOT}/vendor/firmware_mnt/image" "${SRC_ROOT}/vendor/firmware" "${SRC_ROOT}/modem/image"; do
     [ -d "$base" ] || continue
-    for pat in "a640*" "adsp*" "cdsp*" "slpi*" "modem*" "mba*" "venus*" "ipa_fws*" "wlanmdsp*"; do
+    for pat in "a640_zap*" "adsp*" "cdsp*" "slpi*" "modem*" "mba*" "wlanmdsp*"; do
         copy_glob "$base" "$pat" "$M1973_DIR"
     done
+    # Copy Adreno 640 SQE/GMU to mainline drm/msm default path (qcom/) if present
+    copy_glob "$base" "a640_sqe*" "$M1973_DIR"
+    copy_glob "$base" "a640_gmu*" "$M1973_DIR"
+    copy_glob "$base" "a640_sqe*" "$QCOM_DIR"
+    copy_glob "$base" "a640_gmu*" "$QCOM_DIR"
+    # Pre-extract Venus (video codec) & IPA firmware to qcom/sm8150/meizu/m1973/ (aligned with DTS; upstream sm8150.dtsi lacks venus/ipa labels)
+    copy_glob "$base" "venus*" "$M1973_DIR"
+    copy_glob "$base" "ipa_fws*" "$M1973_DIR"
     # Copy WCN3998/WCN3990 WLAN board data and DSP image
     copy_glob "$base" "wlanmdsp.mbn" "$WCN_DIR"
     copy_glob "$base" "bdwlan*" "$WCN_DIR"
