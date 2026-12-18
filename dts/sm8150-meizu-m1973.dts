@@ -74,6 +74,16 @@
 			no-map;
 		};
 
+		/* Bootloader splash framebuffer -> simplefb so fbcon can paint early kernel/panic text */
+		framebuffer0: framebuffer@9c000000 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0x9c000000 0x0 0x2400000>;
+			width = <1080>;
+			height = <2232>;
+			stride = <4320>;
+			format = "a8r8g8b8";
+		};
+
 		/* Stock m1973 cdsp_sec_regions@a4c00000 (80 MiB) [待真机实测确认] */
 		cdsp_sec_mem: memory@a4c00000 {
 			reg = <0x0 0xa4c00000 0x0 0x5000000>;
