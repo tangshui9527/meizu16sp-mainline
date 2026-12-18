@@ -560,15 +560,26 @@
 
 &usb_1 {
 	status = "okay";
+	/*
+	 * QMP combo PHY driver is a module (CONFIG_PHY_QCOM_QMP_COMBO=m) and is
+	 * not in the rescue initramfs; use the HS PHY's UTMI clock as the pipe
+	 * clock (same quirk as Meizu 17 Pro, without it DEPCMD times out).
+	 */
+	qcom,select-utmi-as-pipe-clk;
 };
 
 /*
  * Force High-Speed peripheral mode for rock-solid Type-C cable orientation
  * independence on headless rescue & gadget networking/serial channels.
+ * Use the built-in USB2 HS PHY only: leaving usb_1_qmpphy in phys makes
+ * dwc3 probe defer forever when the qmp-combo module is not loaded, so no
+ * UDC ever registers and USB gadget (ttyGS0/NCM) never appears.
  */
 &usb_1_dwc3 {
 	dr_mode = "peripheral";
 	maximum-speed = "high-speed";
+	phys = <&usb_1_hsphy>;
+	phy-names = "usb2-phy";
 };
 
 /*
