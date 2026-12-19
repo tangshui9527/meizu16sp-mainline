@@ -1,0 +1,3 @@
+T0: stock kernel + probe at 0x80080040, flashed 2026-12-19, 12 s to adb, partition read-back 0e401e8049abc403.
+The pstore file is the console zone's data area without the 12 byte buffer header; a fake header is prepended here.
+
