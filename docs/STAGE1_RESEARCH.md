@@ -12,8 +12,8 @@
 - **`boot.img` 参数**（TWRP / Lineage `m1973` BoardConfig 实证）：
   - `pagesize = 4096`
   - `base = 0x00000000`（内核加载偏移 `0x00008000`，ramdisk `0x01000000`，tags `0x00000100`）
-  - 镜像格式：`Image.gz-dtb`（ABL 同时支持标准 gzip 追加 DTB 与原厂 `UNCOMPRESSED_IMG` 头）
-  - `BOARD_AVB_ENABLE := true`（存在 `vbmeta`；解锁后可直接 `fastboot boot`，若刷写遭 AVB 校验拦截需对 `vbmeta` 刷空校验标志）
+  - 镜像格式：TWRP 设备树随附的原厂内核（Flyme 构建 `4.14.83-perf+`）经字节级检查为**未压缩** `Image`，外层是 20 字节原厂 `UNCOMPRESSED_IMG` 头（16 字节魔数 + u32 LE 内核长度 `0x0236e80c`），内核之后紧跟 2 个 DTB（469,480 字节 + 173 字节）；文件名虽为 `Image.gz-dtb`，但不是 gzip。ABL 是否接受本仓库 CI 产出的标准 gzip `Image.gz-dtb`：**`[待真机实测确认]`**（首次一律用 `fastboot boot` 临时引导验证，不先刷写；若不接受，需改为输出未压缩内核并加同样的 20 字节头）。
+  - `BOARD_AVB_ENABLE := true`（存在 `vbmeta`）。解锁后能否 `fastboot boot`、刷写是否被 AVB 拦截、是否需对 `vbmeta` 刷空校验标志：**`[待真机实测确认]`**。真机 `boot` 分区内的镜像到货备份后再复核。
 
 ## 2. 原厂 `reserved-memory` 与上游比对
 

@@ -1,0 +1,60 @@
+import struct, subprocess
+C='/opt/homebrew/opt/llvm/bin/'
+BASE=0x2b80000
+HOLE2_FO=0x84eca0
+HOLE2_VA=BASE+HOLE2_FO
+orig=open('Image-toff7','rb').read()
+
+def w32(va): return struct.unpack('<I', orig[va-BASE:va-BASE+4])[0]
+
+def colasm(rgb):
+    r,g,b=rgb
+    v=0xFF000000 | (b<<16) | (g<<8) | r
+    return [f'  movz x10, #{hex(v>>16)}, lsl #16', f'  movk x10, #{hex(v&0xFFFF)}']
+
+def paint(rgb):
+    return ['  mrs x12, nzcv','  mrs x13, sctlr_el1','  bic x9, x13, #1',
+            '  msr sctlr_el1, x9','  isb','  movz x9, #0x9c00, lsl #16'] + colasm(rgb) + [
+            '  movz x11, #0x9c93, lsl #16','  movk x11, #0x2a00',
+            '1: str x10, [x9], #8','  cmp x9, x11','  b.lo 1b',
+            '  msr sctlr_el1, x13','  isb','  msr nzcv, x12']
+
+S=['.text']
+sites=[
+ ('ms', 0x4d26050, 'en', (0,255,0), None),      # 绿
+ ('A',  0x4d26448, 'ca', (255,0,0), 0x4d196dc), # 红
+ ('C',  0x4d26450, 'ca', (255,255,0), 0x4d28168),# 黄
+ ('D',  0x4d26470, 'ca', (255,0,255), 0x4d26050),# 紫红 magenta（替换掉青色）
+ ('P1', 0x4d264a8, 'en', (255,255,255), None),  # 白
+ ('P2', 0x4d264b8, 'en', (255,128,0), None),    # 橙
+]
+for nm, sva, kind, rgb, tgt in sites:
+    S.append('.align 2'); S.append(f't_{nm}:')
+    if kind=='ca':
+        S += ['  stp x29, x30, [sp, #-16]!', f'bl_{nm}:', '  .word 0', '  ldp x29, x30, [sp], #16'] + paint(rgb) + [f'bs_{nm}:','  .word 0']
+    else:
+        S += paint(rgb) + [f'og_{nm}:','  .word 0', f'bs_{nm}:','  .word 0']
+open('probe50.S','w').write('\n'.join(S)+'\n')
+subprocess.run([C+'clang','--target=aarch64-none-elf','-c','probe50.S','-o','probe50.o'],check=True)
+subprocess.run([C+'ld.lld','--image-base=0','-Ttext=0x0','probe50.o','-o','probe50.elf'],check=True)
+subprocess.run([C+'llvm-objcopy','-O','binary','probe50.elf','probe50.bin'],check=True)
+nm=subprocess.run([C+'llvm-nm','probe50.elf'],capture_output=True,text=True).stdout
+sy={p[2]:int(p[0],16) for l in nm.splitlines() if len(p:=l.split())==3}
+blob=bytearray(open('probe50.bin','rb').read())
+print('blob',len(blob))
+def b_e(f,t): return 0x14000000|(((t-f)>>2)&0x3FFFFFF)
+def bl_e(f,t): return 0x94000000|(((t-f)>>2)&0x3FFFFFF)
+for nm_,sva,kind,rgb,tgt in sites:
+    if kind=='ca':
+        blob[sy['bl_'+nm_]:sy['bl_'+nm_]+4]=struct.pack('<I',bl_e(HOLE2_VA+sy['bl_'+nm_],tgt))
+        blob[sy['bs_'+nm_]:sy['bs_'+nm_]+4]=struct.pack('<I',b_e(HOLE2_VA+sy['bs_'+nm_],sva+4))
+    else:
+        blob[sy['og_'+nm_]:sy['og_'+nm_]+4]=struct.pack('<I',w32(sva))
+        blob[sy['bs_'+nm_]:sy['bs_'+nm_]+4]=struct.pack('<I',b_e(HOLE2_VA+sy['bs_'+nm_],sva+4))
+img=bytearray(orig); img[HOLE2_FO:HOLE2_FO+len(blob)]=blob
+for nm_,sva,kind,rgb,tgt in sites:
+    img[sva-BASE:sva-BASE+4]=struct.pack('<I',b_e(sva,HOLE2_VA+sy['t_'+nm_]))
+# NOP 掉 E 的 bl (0x4d264a0)
+img[0x4d264a0-BASE:0x4d264a0-BASE+4]=struct.pack('<I',0xD503201F)
+open('Image-probe50','wb').write(img)
+print('wrote Image-probe50 (E call NOPed)')

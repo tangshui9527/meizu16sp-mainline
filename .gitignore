@@ -12,3 +12,9 @@ m16sp-cam-snap
 local-secrets/
 stock-backups/
 vendor-firmware-local/
+artifacts-kernel/
+artifacts-rootfs/
+backup-20261204/
+engineering-20191017/
+rescue/
+*.zip
