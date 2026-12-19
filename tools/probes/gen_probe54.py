@@ -1,0 +1,49 @@
+import struct, subprocess
+C='/opt/homebrew/opt/llvm/bin/'
+BASE=0x2b80000; HOLE2_FO=0x84eca0; HOLE2_VA=BASE+HOLE2_FO
+orig=open('Image-toff7','rb').read()
+def w32(va): return struct.unpack('<I', orig[va-BASE:va-BASE+4])[0]
+def colasm(rgb):
+    r,g,b=rgb; v=0xFF000000|(b<<16)|(g<<8)|r
+    return [f'  movz x10, #{hex(v>>16)}, lsl #16', f'  movk x10, #{hex(v&0xFFFF)}']
+def paint(rgb):
+    return ['  mrs x12, nzcv','  mrs x13, sctlr_el1','  bic x9, x13, #1','  msr sctlr_el1, x9','  isb','  movz x9, #0x9c00, lsl #16'] + colasm(rgb) + ['  movz x11, #0x9c93, lsl #16','  movk x11, #0x2a00','1: str x10, [x9], #8','  cmp x9, x11','  b.lo 1b','  msr sctlr_el1, x13','  isb','  msr nzcv, x12']
+S=['.text']
+# kind: 'ca' = trampoline around bl call (paint after return)
+#       'cond' = if x0==0 paint; then original insn
+sites=[
+ ('C',   0x4d26450, 'ca',   (255,255,255), 0x4d28168),  # 白: relocate 返回
+ ('mm1', 0x4d26510, 'cond', (0,255,255),   None),        # 青: map_range 入口(x0==0)
+ ('mm2', 0x4d265d4, 'cond', (255,255,0),   None),        # 黄: 走到 slot 检查(x0==0)
+ ('mm3', 0x4d265dc, 'cond', (255,0,255),   None),        # 洋红: 即将解引用 NULL 游标
+ ('D',   0x4d26470, 'ca',   (255,0,0),     0x4d26050),   # 红: unmap 调用返回
+]
+for nm, sva, kind, rgb, tgt in sites:
+    S.append('.align 2'); S.append(f't_{nm}:')
+    if kind=='ca':
+        S += ['  stp x29, x30, [sp, #-16]!', f'bl_{nm}:', '  .word 0', '  ldp x29, x30, [sp], #16'] + paint(rgb) + [f'bs_{nm}:','  .word 0']
+    else:
+        S += [f'  cbnz x0, skip_{nm}'] + paint(rgb) + [f'skip_{nm}:', f'og_{nm}:','  .word 0', f'bs_{nm}:','  .word 0']
+open('probe54.S','w').write('\n'.join(S)+'\n')
+subprocess.run([C+'clang','--target=aarch64-none-elf','-c','probe54.S','-o','probe54.o'],check=True)
+subprocess.run([C+'ld.lld','--image-base=0','-Ttext=0x0','probe54.o','-o','probe54.elf'],check=True)
+subprocess.run([C+'llvm-objcopy','-O','binary','probe54.elf','probe54.bin'],check=True)
+nm=subprocess.run([C+'llvm-nm','probe54.elf'],capture_output=True,text=True).stdout
+sy={p[2]:int(p[0],16) for l in nm.splitlines() if len(p:=l.split())==3}
+blob=bytearray(open('probe54.bin','rb').read())
+print('blob size',len(blob))
+def b_e(f,t): return 0x14000000|(((t-f)>>2)&0x3FFFFFF)
+def bl_e(f,t): return 0x94000000|(((t-f)>>2)&0x3FFFFFF)
+for nm_,sva,kind,rgb,tgt in sites:
+    if kind=='ca':
+        blob[sy['bl_'+nm_]:sy['bl_'+nm_]+4]=struct.pack('<I',bl_e(HOLE2_VA+sy['bl_'+nm_],tgt))
+        blob[sy['bs_'+nm_]:sy['bs_'+nm_]+4]=struct.pack('<I',b_e(HOLE2_VA+sy['bs_'+nm_],sva+4))
+    else:
+        blob[sy['og_'+nm_]:sy['og_'+nm_]+4]=struct.pack('<I',w32(sva))
+        blob[sy['bs_'+nm_]:sy['bs_'+nm_]+4]=struct.pack('<I',b_e(HOLE2_VA+sy['bs_'+nm_],sva+4))
+    print(nm_,hex(sva),'orig',hex(w32(sva)))
+img=bytearray(orig); img[HOLE2_FO:HOLE2_FO+len(blob)]=blob
+for nm_,sva,kind,rgb,tgt in sites:
+    img[sva-BASE:sva-BASE+4]=struct.pack('<I',b_e(sva,HOLE2_VA+sy['t_'+nm_]))
+open('Image-probe54','wb').write(img)
+print('wrote Image-probe54')
