@@ -1,0 +1,62 @@
+{
+ "note": "images live in /tmp/m16sp-build/out and are rebuilt by build.py; only T0 was ever run",
+ "result": {
+  "stock_probe_T0": "flashed 2026-12-19: worked, 12 s to adb, partition read-back 0e401e8049abc403",
+  "stock_resume_s0": "flashed 2026-12-19 (T1): hung at the Meizu logo, user recovered to fastboot; cause unknown",
+  "stock_handoff_s0": "built, emulation passed, never flashed",
+  "mainline_stop0_s0": "built, never flashed",
+  "mainline_stop2_s2": "built, never flashed"
+ },
+ "builds": [
+  {
+   "dir": "mainline_stop0_s0",
+   "mode": "handoff",
+   "stop": 0,
+   "size": 91192866,
+   "sha256_16": "edf4a41a455af735",
+   "entry_ret": null,
+   "cave_pa": 2167640064,
+   "tail_pa": 2193620992
+  },
+  {
+   "dir": "mainline_stop2_s2",
+   "mode": "handoff",
+   "stop": 2,
+   "size": 91192866,
+   "sha256_16": "894fa9cb1ccd4c99",
+   "entry_ret": null,
+   "cave_pa": 2167640064,
+   "tail_pa": 2193620992
+  },
+  {
+   "dir": "stock_handoff_s0",
+   "mode": "handoff",
+   "stop": 0,
+   "size": 82664994,
+   "sha256_16": "d88057c839020b8e",
+   "entry_ret": 2176843776,
+   "cave_pa": 2185166848,
+   "tail_pa": 2185195520
+  },
+  {
+   "dir": "stock_probe_T0",
+   "mode": "probe",
+   "stop": 0,
+   "size": 66477602,
+   "sha256_16": "c13bf1de2cfaa8f1",
+   "entry_ret": 2176843776,
+   "cave_pa": 2148008000,
+   "tail_pa": 2148036672
+  },
+  {
+   "dir": "stock_resume_s0",
+   "mode": "resume",
+   "stop": 0,
+   "size": 82664994,
+   "sha256_16": "54ffaf41025f0853",
+   "entry_ret": 2176843776,
+   "cave_pa": 2185166848,
+   "tail_pa": 2185195520
+  }
+ ]
+}
