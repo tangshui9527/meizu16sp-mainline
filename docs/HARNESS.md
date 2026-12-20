@@ -47,6 +47,7 @@ UNCOMPRESSED_IMG + len
 - ramoops 区 `0x9f800000`：记录区 + console 区各 512 KiB（和原厂设备树一致）。
 - 记录格式：记录区头 12 字节 `{sig=0x43474244, start, size}`，签名最后写；`pstore` 导出的 `console-ramoops-0` 不含这 12 字节（`decode_rec.py` / `run.py` 自动补假头）。
 - `run.py` 流程：`fastboot flash boot <img>` + `flash misc misc_blank` → 重启 → 等 ~10–12 秒手机自己回到 SHRP adb → 校验分区 → `adb pull /sys/fs/pstore/console-ramoops-0` → 解码。
+- ⚠️ **自动回 SHRP 有前提**：探针必须能正常结束。如果探针把手机卡死在魅族 LOGO（T1、T2 全量、M2、H1、H2 都发生过），不会自己回来，必须人工长按电源 ~10 s → 电源+音量下进 fastboot 重刷；`probe2.S` 的异常向量只能跳过可恢复的同步异常，挡不住直接把 SoC 卡死的操作。
 
 ---
 
@@ -106,6 +107,6 @@ python3 decode_rec.py <record.bin> [--dump <dir>]
 
 ## 4. 状态速查
 
-- **已真机验证**：`--host stock` 的 `probe`(T0)、`probe2`(M0/M1/M2/M4)、`resume`(T1b)。`evidence/` 里有对应记录。
+- **已真机验证**：`--host stock` 的 `probe`(T0)、`probe2`(M0/M1/M4 成功；M2 卡死，确认读保留区致命)、`resume`(sweep 收窄后的 T1b)。`evidence/` 里有对应记录。**注意这些成功都是事后结论，不是自动化保证**——同一套 `run.py` 在卡死的镜像上只会超时，手机得人手动救。
 - **未上板**：`handoff`(H1/H2 卡死；H3 `--check-handoff` 已构建仿真通过)、`--host mainline` 全部 stop 级别（T4）。
 - 题目之外：`bringup-local/`（本机工作目录，未入库）里曾存 `parts`、`Image-toff7` 等大文件的副本，已被清理/不入库；重新获取见 §2。

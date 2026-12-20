@@ -16,12 +16,14 @@ Meizu 16s Pro（`m1973` / `hui`，高通 SM8150-AC）跑**上游主线 Linux v7.
 1. **量到了 bootloader 交接内核那一刻的完整现场（T0）**
    第一次以只读方式在原厂内核入口插 100 来条指令，把寄存器和系统寄存器写进 ramoops 区，再让原厂内核照常启动进 SHRP（带 adb root 的第三方 recovery），用 `adb` 取回。
    结果：`SCTLR_EL1 = 0x00c00808`（MMU/Cache/中断全关），`DAIF = 0x3c0`（中断全屏蔽），`x0 = 0x8397b000`（原厂设备树），`MIDR = 0x51df805e`（Kryo 4xx Silver / Cortex-A55 一类），`CNTFRQ = 19.2 MHz`，`SPSEL=1` 用着 SP_EL1 `0x9ba2a110`……完整表见 `docs/FINDINGS.md` §3。
-2. **搭好并跑通了"无屏盲传"实验框架（`tools/harness/`）**
-   不再靠涂屏/拍照：把钩子打进 boot 镜像，现场写 ramoops（`0x9f800000`），原厂内核自己启动进 SHRP，adb 从 `/sys/fs/pstore/console-ramoops-0` 取记录。**全程不需要人按键、不需要拍照。**
+2. **搭好了"无屏盲传"实验框架（`tools/harness/`），并在能正常结束的探针上验证了自动回传**
+   不再靠涂屏/拍照：把钩子打进 boot 镜像，现场写 ramoops（`0x9f800000`），原厂内核自己启动进 SHRP，adb 从 `/sys/fs/pstore/console-ramoops-0` 取记录。成功的几次（T0、T2 的 M0/M1/M4、T1b）确实全程无需按键、无需拍照。
+   ⚠️ **但它不是无条件全自动的**：探针一旦把手机卡死在魅族 LOGO（T1、T2 全量、M2、H1、H2 都发生过），手机不会自己回来，必须由人长按电源 → 电源+音量下救回 fastboot 再重刷。所以"自动"只对经过验证的操作集合成立，做新实验前要先用小步探针确认安全。
 3. **用容错探针（T2，`probe2.S`）把"哪些机器操作在这台机上会死"一项项测了出来**
-   探针自带异常向量，出异常就记下 ESR/FAR/ELR 并跳过，手机必然回得来。用 `--steps` 掩码分组实测：
+   探针带异常向量，出同步异常就记下 ESR/FAR/ELR 并跳过；`--steps` 掩码分组实测：
    - 安全：`ic iallu`、`tlbi vmalle1`、往 ramoops 区读写、从 ramoops 区取指执行、把栈切到 ramoops 区、4096 行无缓存拷贝（2.26 ms）、短暂放开 `DAIF.A`；
    - **会卡死：读 / `dc civac` 某些保留区地址**（`hyp_mem`、`xbl_aop_mem`、`smem`、camera/modem region、continuous splash、qseecom、`mzversion`、bootloader 向量表、TTBR0 页表……列表见 `probe2.S` 的 `ADDR_TABLE`）。这解释了 T1 为什么会卡死在魅族 LOGO。
+   - 注意：探针的异常保护**防不住把整个 SoC 卡死的那种操作**——M2（加了读保留区）连一条记录都没写下来，手机直接卡死在 LOGO，最后靠人手动救回。
 4. **T1b：完整的 stage 2（写记录 + 校验和 + 内存快照 + 找 blob）在真机跑通并成功回到原厂内核**
    把 T1 里覆盖到保留区的大范围 `dc` sweep 收窄成"只扫镜像自己"，手机在约 10 秒后自己回到 SHRP，带回 **168,928 字节**记录，`decode_rec.py` 报 **no problems found**，校验和全部对上（`evidence/T1b_record.bin`、`T1b_decoded.txt`）。**"在真机上跑 C 代码、把数据带回来、再原样跳回原厂内核"这条回程已经证明可行。**
 5. **把主线内核的早期故障定位到了具体指令（条码探针阶段，v58）**
@@ -58,7 +60,7 @@ Meizu 16s Pro（`m1973` / `hui`，高通 SM8150-AC）跑**上游主线 Linux v7.
 哪部分可信、怎么用：
 
 - 想接着调试 → 先读 `docs/FINDINGS.md`，再读 `docs/HARNESS.md` 和 `tools/harness/README.md`。
-- 只有 `tools/harness/` 里的**原厂宿主模式**（`--host stock`，T0/T2/T1b 对应的三条路径）是真机跑通过的状态；其余全部算"参考草稿"。
+- 只有 `tools/harness/` 里的**原厂宿主模式**里少数经过验证的组合真机跑通过（T0；T2 的 M0/M1/M4；sweep 收窄后的 T1b）；同一模式下换一组步骤就可能卡死（T2 全量、M2）。`--host mainline` 等其余全部算"参考草稿"，且没有任何一次卡死是框架自己救回来的。
 
 ---
 

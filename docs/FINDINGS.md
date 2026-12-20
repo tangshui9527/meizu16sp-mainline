@@ -89,7 +89,8 @@
 - 原厂设备树里有 `ramoops_region@9f800000`（`0x800000` 总区）：record 区 + console 区各 `0x40000`（512 KiB）。原厂内核 `CONFIG_PSTORE_RAM=y`，但它自己不往里写（`/proc/consoles` 只有 `ttyMSM0`）→ 干净的"信箱"。
 - 记录区开头是 12 字节缓冲头 `{sig=0x43474244, start, size}`，后面是数据；**签名最后写**（被打断的探针不会留下"有效"记录）。
 - pstore 导出的 `/sys/fs/pstore/console-ramoops-0` **只有数据部分、不含 12 字节头**；`decode_rec.py` / `run.py` 检测到开头不是签名时会自动补一个假头再解码。
-- 流程（T0/T2/T1b 通用）：刷 `boot` + 清空 `misc` → 手机 ~10–12 秒自己回到 SHRP（带 adb root）→ 校验 boot 分区 → 从 pstore 拉记录 → 解码。**不需要人按键，不需要拍照。**
+- 流程（成功的那几次：T0、T2 的 M0/M1/M4、T1b）：刷 `boot` + 清空 `misc` → 手机 ~10–12 秒自己回到 SHRP（带 adb root）→ 校验 boot 分区 → 从 pstore 拉记录 → 解码；这些情况下无需按键、无需拍照。
+- ⚠️ **自动回程不是无条件的**：探针一旦卡死（T1、T2 全量、M2、H1、H2），手机停在魅族 LOGO，不会自己回到 SHRP，必须人工长按电源 ~10 s 黑屏 → 电源 + 音量下 进 fastboot 再重刷。探针的异常向量只能兜住"同步异常可跳过"的情况，兜不住直接把 SoC 卡死的操作（M2 连记录都没留下就是例子）。
 
 ---
 
@@ -151,16 +152,16 @@ v7.3.7 内核在 `__pi_early_map_kernel → __pi_map_range` 阶段死亡，屏�
 | 镜像 | 模式 | 结果 |
 |---|---|---|
 | T0 | probe | ✅ 成功，12 s 回 SHRP，504 B 记录 |
-| T1 | resume | ❌ 卡魅族 LOGO；stage0 的 `dc` sweep 范围 `[0x80080000,0x86000000)` 覆盖到保留区 |
-| T2（`--steps 0x7f`） | probe2 | ❌ 卡死无记录 |
+| T1 | resume | ❌ 卡魅族 LOGO（人工救回 fastboot）；stage0 的 `dc` sweep 范围 `[0x80080000,0x86000000)` 覆盖到保留区 |
+| T2（`--steps 0x7f`） | probe2 | ❌ 卡死无记录（人工救回 fastboot） |
 | M0（`--steps 0`） | probe2 | ✅ 512 B 记录：仅快照+返回 |
 | M1（`--steps 0x3`） | probe2 | ✅ 640 B 记录：`ic iallu` + `tlbi vmalle1` 安全 |
-| M2（`--steps 0x7`） | probe2 | ❌ 无记录：**加上读 `ADDR_TABLE` 那 12 个保留区地址 → 卡死** |
+| M2（`--steps 0x7`） | probe2 | ❌ 无记录、卡死（人工救回 fastboot）：**加上读 `ADDR_TABLE` 那 12 个保留区地址 → 卡死** |
 | M3（`--steps 0xF`） | probe2 | 仅构建（含读+dc），未上板 |
 | M4（`--steps 0x63`） | probe2 | ✅ 960 B 记录：跳过读/dc 保留区后，ramoops 区读写、从 ramoops 执行、切栈、4096 行无缓存拷贝（43310 ticks ≈ 2.26 ms）、放开 `DAIF.A` 全部安全 |
 | T1b（sweep 只扫镜像自身） | resume | ✅ 168,928 B 记录、`no problems found`、校验和全对、约 10 s 回 SHRP |
-| H1 | handoff | ❌ 卡 LOGO：第一版 `st2_handoff` 把 VBAR/TTBR0/TCR/MAIR 清零了 |
-| H2 | handoff | ❌ 卡 LOGO ≥95 s：改回 bootloader 原来的 VBAR/TTBR0/TCR/MAIR（`sys[5]`），显式重刷并核对仍卡死 |
+| H1 | handoff | ❌ 卡 LOGO（人工救回 fastboot）：第一版 `st2_handoff` 把 VBAR/TTBR0/TCR/MAIR 清零了 |
+| H2 | handoff | ❌ 卡 LOGO ≥95 s（人工救回 fastboot）：改回 bootloader 原来的 VBAR/TTBR0/TCR/MAIR（`sys[5]`），显式重刷并核对仍卡死 |
 | H3 | resume + `--check-handoff` | 只构建 + 仿真通过（先 LZ4 解压+校验并记 `t_lz4/t_sum`，再走 resume 回程），**未上板** |
 | T4（mainline stop 0/2） | mainline | 只构建，未上板 |
 
