@@ -136,6 +136,9 @@ stage0:
 	LDADDR	x16, ST2_STACK_TOP
 	mov	sp, x16
 	CALL	ST2_PRISTINE
+.if HANDOFF_CHECK
+	CALL	ST2_CHECK			// H3: decode + verify, then resume
+.endif
 
 	LDADDR	x17, BOOT_PA
 .if RESUME

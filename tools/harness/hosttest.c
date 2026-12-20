@@ -39,11 +39,11 @@ void host_park(void)
 	exit(3);
 }
 
-void st2_handoff(u64 dtb, u64 sctlr, u64 spsel, u64 sp0, u64 sp1, u64 cpacr)
+void st2_handoff(u64 dtb, u64 sctlr, u64 spsel, u64 sp0, u64 sp1, u64 cpacr, const u64 *sys)
 {
 	handoff_calls++;
-	printf("handoff: dtb=%#llx sctlr=%#llx spsel=%llu sp0=%#llx sp1=%#llx cpacr=%#llx\n",
-	       dtb, sctlr, spsel, sp0, sp1, cpacr);
+	printf("handoff: dtb=%#llx sctlr=%#llx spsel=%llu sp0=%#llx sp1=%#llx cpacr=%#llx sys=%#llx,%#llx,%#llx,%#llx,%#llx\n",
+	       dtb, sctlr, spsel, sp0, sp1, cpacr, sys[0], sys[1], sys[2], sys[3], sys[4]);
 	if (dtb != 0x8545d000 || sctlr != 0x30d00800 || spsel != 1 || sp0 != 0x9f6ff000 || sp1 != 0x82a3f000)
 		exit(7);
 	longjmp(host_park_jmp, 1);

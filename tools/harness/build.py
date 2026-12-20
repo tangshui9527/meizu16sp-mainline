@@ -67,6 +67,8 @@ CAVE_BLOB = 0x1000
 
 # scratch inside the ramoops console zone of the stock device tree
 REC_PA = 0x9f800000
+TRY_PA = 0x9f87e000			# T2 warm-reset attempt counter
+TRY_MAGIC = 0x32545259			# "YRT2"
 REC_ZONE = 0x80000
 REC_LIMIT = 0x3f000
 REC_MAGIC = 0x5336314d			# "M16S"
@@ -164,6 +166,9 @@ def build_st2(odir, c):
     write_c_consts(os.path.join(odir, "consts.h"), c)
     with open(os.path.join(odir, "consts.inc"), "w") as f:
         f.write(".equ ST2_PA, %#x\n.equ ST2_STACK_TOP, %#x\n.equ STOCK_PA, %#x\n" % (ST2_PA, ST2_STACK_TOP, STOCK_PA))
+        f.write(".equ BOOT_PA, %#x\n" % BOOT_PA)
+        for k in ("B_VBAR", "B_TTBR0", "B_TTBR1", "B_TCR", "B_MAIR"):
+            f.write(".equ %s, %#x\n" % (k, B_OFF[k]))
     objs = []
     for src in ("st2_entry.S", "st2.c", "lz4.c"):
         o = os.path.join(odir, src.replace(".S", ".o").replace(".c", ".o"))
@@ -267,16 +272,79 @@ def build_probe(a, odir, stock, dtbtail, ramdisk, header):
     print("  emulation: " + emu.strip().replace("\n", "\n               "))
 
 
+def build_probe2(a, odir, stock, dtbtail, ramdisk, header):
+    """T2: fault tolerant probe in the first page's padding [0x40, 0x800)."""
+    word, = struct.unpack_from("<I", stock, 0)
+    entry_ret = LOAD + (word & 0x3ffffff) * 4
+    assert not any(stock[0x40:0x800]), "padding is not all zero up to 0x800"
+    cave_pa = LOAD				# linked at the page base: vector table is the page
+    bid = (a.build_id or "T2").encode()[:7].ljust(8, b"\0")
+    bid64 = int.from_bytes(bid, "little")
+    inc = os.path.join(odir, "consts.inc")
+    open(inc, "w").write(".equ REC_PA, %#x\n.equ ENTRY_RET, %#x\n.equ VEC_BASE, %#x\n"
+                         ".equ ADDR_TABLE, %#x\n.equ TRY_PA, %#x\n.equ TRY_MAGIC, %#x\n"
+                         ".equ BUILD_ID, %#x\n.equ STEPS, %d\n" % (REC_PA, entry_ret, LOAD, LOAD + 0x7a0, TRY_PA, TRY_MAGIC, bid64, a.steps))
+    o = os.path.join(odir, "probe2.o")
+    run([os.path.join(LLVM, "clang")] + CFLAGS[:1] + ["-I", odir, "-c", os.path.join(HERE, "probe2.S"), "-o", o])
+    ld = os.path.join(odir, "probe2.ld")
+    open(ld, "w").write("""SECTIONS
+{
+	. = %#x;
+	.text : { *(.text.cave) *(.text) *(.rodata*) *(.data*) }
+	/DISCARD/ : { *(.comment) *(.note.*) *(.eh_frame) *(.ARM.attributes) *(.gnu.property) *(.bss) }
+}
+""" % cave_pa)
+    elf = os.path.join(odir, "probe2.elf")
+    run([os.path.join(LLVM, "ld.lld"), "-T", ld, "-o", elf, o])
+    binp = os.path.join(odir, "cave.bin")
+    run([os.path.join(LLVM, "llvm-objcopy"), "-O", "binary", elf, binp])
+    cave = open(binp, "rb").read()
+    assert len(cave) <= 0x800, "probe2 too large for the page padding: %#x" % len(cave)
+    assert not any(cave[:0x40]), "probe2 must not write the ARM64 header"
+    open(os.path.join(odir, "cave.dis"), "w").write(
+        run([os.path.join(LLVM, "llvm-objdump"), "-d", "--no-show-raw-insn", elf]))
+    img = bytearray(stock)
+    img[0:4] = branch(LOAD, LOAD + 0x40)
+    img[0x40:0x800] = cave[0x40:0x800].ljust(0x7c0, b"\0")
+    body = bytes(img)
+    ka = b"UNCOMPRESSED_IMG" + struct.pack("<I", len(body)) + body + dtbtail
+    struct.pack_into("<I", header, 8, len(ka))
+    struct.pack_into("<I", header, 16, len(ramdisk))
+    boot = bytes(header) + ka + zeros(align(len(ka)) - len(ka)) + ramdisk
+    assert len(boot) <= 0x6000000
+    open(os.path.join(odir, "boot.img"), "wb").write(boot)
+    open(os.path.join(odir, "kernel_area.bin"), "wb").write(ka)
+    json.dump({}, open(os.path.join(odir, "expected.json"), "w"))
+    json.dump({"host": "stock", "mode": "probe2", "steps": a.steps, "stop": 0, "resume": True, "entry_ret": entry_ret,
+               "cave_pa": cave_pa, "tail_pa": cave_pa + CAVE_SIZE, "st2_pa": ST2_PA, "st2_size": 0,
+               "fault_insn": 0}, open(os.path.join(odir, "build.json"), "w"), indent=1)
+    if not os.path.exists(os.path.join(OUT, "misc_blank.img")):
+        open(os.path.join(OUT, "misc_blank.img"), "wb").write(zeros(0x100000))
+    print("\nbuilt %s" % odir)
+    print("  boot.img      %d bytes (%.2f MiB of 96), sha256 %s" % (
+        len(boot), len(boot) / 1048576, hashlib.sha256(boot).hexdigest()[:16]))
+    print("  probe2        %d bytes at %#x, stock entry %#x, record at %#x, try counter %#x" % (
+        len(cave), cave_pa + 0x40, entry_ret, REC_PA, TRY_PA))
+    if a.no_test:
+        return
+    emu = run([PYEMU, os.path.join(HERE, "emu.py"), os.path.join(odir, "boot.img")], timeout=900)
+    print("  emulation: " + emu.strip().replace("\n", "\n               "))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", choices=["mainline", "stock"], default="mainline")
     ap.add_argument("--stop", type=int, default=0, choices=[0, 1, 2])
-    ap.add_argument("--mode", choices=["probe", "resume", "handoff"], default="handoff", help="stock host only")
+    ap.add_argument("--mode", choices=["probe", "probe2", "resume", "handoff"], default="handoff", help="stock host only")
     ap.add_argument("--build-id", default="")
+    ap.add_argument("--steps", type=int, default=0x7f, help="probe2 step group mask (bit0 iallu,1 tlbi,2 reads,3 dc,4 sweep,5 ramoops ops,6 daifclr)")
     ap.add_argument("--no-test", action="store_true", help="skip the host simulation and the emulation")
+    ap.add_argument("--check-handoff", action="store_true", help="H3: resume build that first decodes the stock kernel over the image and verifies it")
     a = ap.parse_args()
-    resume = a.host == "stock" and a.mode in ("resume", "probe")
+    resume = a.host == "stock" and a.mode in ("resume", "probe", "probe2")
     probe = a.host == "stock" and a.mode == "probe"
+    probe2 = a.host == "stock" and a.mode == "probe2"
+    hcheck = 1 if a.check_handoff else 0
     stop = a.stop if a.host == "mainline" else 0
     tag = "stop%d" % a.stop if a.host == "mainline" else a.mode
     build_id = (a.build_id or "s%d" % stop).replace('"', "")[:15]
@@ -289,6 +357,10 @@ def main():
         return build_probe(a, odir, stock, dtbtail=open(os.path.join(PARTS, "shrp_dtb_tail.bin"), "rb").read(),
                            ramdisk=open(os.path.join(PARTS, "shrp_ramdisk.bin"), "rb").read(),
                            header=bytearray(open(os.path.join(PARTS, "shrp_header.bin"), "rb").read()))
+    if probe2:
+        return build_probe2(a, odir, stock, dtbtail=open(os.path.join(PARTS, "shrp_dtb_tail.bin"), "rb").read(),
+                            ramdisk=open(os.path.join(PARTS, "shrp_ramdisk.bin"), "rb").read(),
+                            header=bytearray(open(os.path.join(PARTS, "shrp_header.bin"), "rb").read()))
     ramdisk = open(os.path.join(PARTS, "shrp_ramdisk.bin"), "rb").read()
     header = bytearray(open(os.path.join(PARTS, "shrp_header.bin"), "rb").read())
     dtbtail = open(os.path.join(PARTS, "shrp_dtb_tail.bin"), "rb").read()
@@ -341,7 +413,7 @@ def main():
 	"BLOB_MAGIC1": int.from_bytes(BLOB_MAGIC[8:], "little"),
 	"EXP_IMG_LOW": ram_sum(LOAD, cave_pa), "EXP_CAVE": ~0,	# the cave is not built yet: info only
 	"EXP_IMG_HIGH": ram_sum(cave_pa + CAVE_SIZE, tail_pa), "EXP_TAIL": ram_sum(tail_pa, tail_pa + len(tail)),
-	"CAVE_RESUME": cave_pa + CAVE_RESUME,
+	"CAVE_RESUME": cave_pa + CAVE_RESUME, "HANDOFF_CHECK": hcheck,
     }
     # the cave itself is summed as it is in the final image
     st2_bin, syms, st2_size = build_st2(odir, st2_c)
@@ -349,10 +421,11 @@ def main():
     cave_c = dict(st2_c)
     cave_c.update({
 	"ST2_PRISTINE": syms["pristine"], "ST2_MAIN": syms["st2_main"], "ST2_STACK_TOP": ST2_STACK_TOP,
+	"ST2_CHECK": syms.get("st2_check", 0),
 	"ST2_BIN": os.path.abspath(st2_bin), "ENTRY_RET": entry_ret or 0,
 	"RECORD_MMU": RECORD_MMU_LVA + LOAD - BASE_LVA, "PSW_PA": SITE["H4"] + LOAD - BASE_LVA,
 	"EARLY_STACK_PA": EARLY_STACK_LVA + LOAD - BASE_LVA,
-	"SWEEP_LO": SWEEP_LO, "SWEEP_HI": SWEEP_HI, "CLEAN_LO": CLEAN_LO, "CLEAN_HI": CLEAN_HI,
+	"SWEEP_LO": SWEEP_LO, "SWEEP_HI": tail_pa + len(tail), "CLEAN_LO": CLEAN_LO, "CLEAN_HI": CLEAN_HI,
 	"REC_END": REC_PA + REC_ZONE, "CAVE_VBAR": cave_pa + 0x800,
     })
     cave_c.update(B_OFF)

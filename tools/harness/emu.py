@@ -42,6 +42,7 @@ class Emu:
         self.stock = stock
         uc = self.uc = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
         uc.mem_map(0x80000000, 0x10000000)			# 256 MiB of "RAM"
+        uc.mem_map(0x9b000000, 0x4000000)			# T2 reads the reserved regions (0x9c..0x9f)
         uc.mem_map(0x9f000000, 0x1000000)			# ramoops zone, stack, bootloader vectors
         self.kernel_area = kernel_area
         uc.mem_write(LOAD, kernel_area[20:])			# bootloader drops the 20 byte wrapper
@@ -67,7 +68,7 @@ class Emu:
         l0, l1, l2 = 0x82300000, 0x82301000, 0x82302000
         uc.mem_write(l0, struct.pack("<8Q", l1 | 3, 0, 0, 0, 0, 0, 0, 0))
         uc.mem_write(l1, struct.pack("<512Q", *([0] * 2 + [l2 | 3] + [0] * 509)))
-        uc.mem_write(l2, struct.pack("<512Q", *([0x80000000 + i * 0x200000 | 0x70d for i in range(32)] + [0] * 480)))
+        uc.mem_write(l2, struct.pack("<512Q", *([0x80000000 + i * 0x200000 | 0x705 for i in range(32)] + [0] * 480)))
         off = 0x740
         stub = [0xd2a04600 | 0,		# movz x0, #0x8230, lsl 16
                 0xd5182000,			# msr ttbr0_el1, x0
@@ -75,10 +76,13 @@ class Emu:
                 0xd29fe001,			# movz x1, #0xff00: attribute 1 = normal write-back
                 0,				# msr mair_el1, x1 (encoded below)
                 0xd5033fdf,			# isb
+                0xd286a201,			# movz x1, #0x3510 : TCR T0SZ=16, 4K granule, WB walk
+                0xf2901001,			# movk x1, #0x8080, lsl 16
+                0xd5182001,			# msr tcr_el1, x1   (without it Unicorn faults on the first fetch)
                 0xd2800080 | (0x1005 << 5),	# movz x0, #0x1005
                 0xd5181000,			# msr sctlr_el1, x0
                 0xd5033fdf,			# isb
-                0x14000000 | (((0x280 - (off + 32)) >> 2) & 0x3ffffff)]	# b h4
+                0x14000000 | (((0x280 - (off + 44)) >> 2) & 0x3ffffff)]	# b h4
         stub[4] = 0xd518a301			# msr mair_el1, x1
         stub[0] = 0xd2800000 | (1 << 21) | (0x8230 << 5) | 0			# movz x0, #0x8230, lsl 16
         uc.mem_write(cave + off, struct.pack("<%dI" % len(stub), *stub))
@@ -152,11 +156,11 @@ class Emu:
                     problems.append("x%d not cleared for the stock kernel: %#x" % (i, r["x"][i]))
             if r["x"][0] != DTB_PA:
                 problems.append("stock kernel gets the wrong device tree address: %#x" % r["x"][0])
-            if (r["sp"], r["sp0"], r["pstate"] & 0xff, r["vbar"]) != (self.sp1, self.sp0, 0x3c5 & 0xff, self.info["st2_pa"]):
+            if (r["sp"], r["sp0"], r["pstate"] & 0xff, r["vbar"]) != (self.sp1, self.sp0, 0x3c5 & 0xff, self.vbar):
                 problems.append("hand-over state wrong: sp=%#x sp0=%#x pstate=%#x vbar=%#x" % (
                     r["sp"], r["sp0"], r["pstate"], r["vbar"]))
             if r["ttbr0"] or r["ttbr1"] or r["mair"]:
-                problems.append("page table registers not cleared")
+                problems.append("page table registers not restored to the bootloader values")
             if r["memory"] != self.stock:
                 d = [i for i in range(0, len(self.stock), 8) if r["memory"][i:i + 8] != self.stock[i:i + 8]]
                 problems.append("stock kernel not restored in memory: %d words differ, first at %#x" % (

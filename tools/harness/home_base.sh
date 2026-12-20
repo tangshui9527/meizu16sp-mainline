@@ -5,8 +5,8 @@
 #   bash home_base.sh restore   flash boot + misc from fastboot, reboot, verify
 #
 # Every experiment image replaces the boot partition, so this is the way back.
-# Only ever talks to serial 973QAEVP9D3HQ (other phones are attached to this Mac).
-S=973QAEVP9D3HQ
+# Only ever talks to the serial in M16SP_SERIAL (default: the original test device).
+S=${M16SP_SERIAL:-973QAEVP9D3HQ}
 ADB=${ADB:-/opt/homebrew/bin/adb}
 FB=${FASTBOOT:-/opt/homebrew/bin/fastboot}
 BOOT=${BOOT:-/tmp/m16sp-analysis/partdump/hui-boot-full.img}

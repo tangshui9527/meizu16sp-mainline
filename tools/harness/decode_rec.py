@@ -151,6 +151,27 @@ def decode(data, expected=None, dump=None, out=sys.stdout):
         else:
             print("%s len %d: %s" % (name, ln, payload[:64].hex()), file=out)
         off += 8 + ((ln + 7) & ~7)
+    if build.startswith("T2") and size > 0x200:
+        print("EVENTS (step | kind, a, b, c):", file=out)
+        off = 0x200
+        while off + 32 <= size and off + 32 <= len(data):
+            w0, w1, w2, w3 = struct.unpack_from("<QQQQ", data, off)
+            step, kind = w0 & 0xffffffff, w0 >> 32
+            if w0 == 0:
+                break
+            if kind == 0:
+                print("   step %#-5x begins" % step, file=out)
+            elif kind == 1:
+                print("   step %#-5x done  value=%#x ticks=%d (%.3f ms)" % (
+                    step, w1, w2, w2 / 1.92e7 * 1e3), file=out)
+            elif kind == 2:
+                ec = (w1 >> 26) & 0x3f
+                print("   step %#-5x FAULT esr=%#x (EC=%#x IL=%d) far=%#x elr=%#x" % (
+                    step, w1, ec, (w1 >> 25) & 1, w2, w3), file=out)
+            else:
+                print("   step %#-5x kind %d: %#x %#x %#x" % (step, kind, w1, w2, w3), file=out)
+            off += 32
+        print("   (%d bytes of events)" % (off - 0x200), file=out)
     if dump:
         print("%d memory snapshots written to %s" % (nmem, dump), file=out)
     return problems

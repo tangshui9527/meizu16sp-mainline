@@ -52,16 +52,24 @@ st2_handoff:
 	ic	iallu
 	dsb	sy
 	isb
-	LDADDR	x16, ST2_PA			// our own vectors: something went wrong after the hand-over
+	/* Give the stock kernel the same system registers the bootloader left:
+	 * T1b proved that exactly this state boots.  Zeroing VBAR / TTBR0 / TCR /
+	 * MAIR (the first version did) hung it at the logo.  x6 -> u64[5]
+	 * { vbar, ttbr0, ttbr1, tcr, mair } from the entry snapshot. */
+	ldr	x16, [x6, #0]			// the bootloader's own vectors
 	msr	vbar_el1, x16
 	msr	spsel, #0
 	mov	sp, x3
 	msr	spsel, #1
 	mov	sp, x4
-	msr	ttbr0_el1, xzr
-	msr	ttbr1_el1, xzr
-	msr	tcr_el1, xzr
-	msr	mair_el1, xzr
+	ldr	x16, [x6, #8]
+	msr	ttbr0_el1, x16
+	ldr	x16, [x6, #16]
+	msr	ttbr1_el1, x16
+	ldr	x16, [x6, #24]
+	msr	tcr_el1, x16
+	ldr	x16, [x6, #32]
+	msr	mair_el1, x16
 	msr	cpacr_el1, x5
 	msr	tpidr_el1, xzr
 	msr	par_el1, xzr

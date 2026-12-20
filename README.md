@@ -1,66 +1,96 @@
-# meizu16sp-mainline: Meizu 16s Pro (`m1973`) Mainline Linux & Debian 13 ARM64
+# meizu16sp-mainline
 
-将 **魅族 16s Pro（Meizu 16s Pro / `m1973` / 高通骁龙 855 Plus SM8150-AC）** 改造为运行 **上游主线 Linux 内核（`v7.3.7`）+ Debian 13 (Trixie) ARM64** 的低功耗随身无头服务器 / AI 视觉节点的完整工程。
+Meizu 16s Pro（`m1973` / `hui`，高通 SM8150-AC）跑**上游主线 Linux v7.3.7 + Debian 13 ARM64** 的尝试记录与工具集。
 
----
-
-## 核心特性与设计原则
-
-1. **纯无头（Headless）稳定启动 + 救援通道**
-   - 早期内核与用户态均提供 USB Gadget 虚拟串口 `/dev/ttyGS0`（严格禁用 `CONFIG_U_SERIAL_CONSOLE` 防死锁，使用 `CONFIG_USB_G_SERIAL=y` + `serial-getty@ttyGS0` 免密救援）及 USB NCM/RNDIS 虚拟网卡（独立网段 `172.16.73.1/24`、序列号 `m16sp-m1973`，避免与宿主机其它开发机冲突）。
-   - Wi-Fi 自动联网 + `m16sp-wifi-manager` Reboot-to-AP 应急救援热点（`M16SP-Setup-AP` / `10.42.0.1` Captive Portal，内部后端监听 `:8089` 由 `nginx :80` 反代，与相机 `:8088` 零冲突）。
-   - Remoteproc（MPSS/ADSP/CDSP/SLPI）与 `qrtr-ns` / `rmtfs` / `pd-mapper` / `tqftpserv` 完整编排，配套 Flyme 原厂固件提取脚本与清单。
-2. **无屏功耗彻底下电 + 按需虚拟桌面**
-   - 开机默认**禁用** `lightdm` 与 `rustdesk` 自启，保持最低内存与待机功耗。
-   - 按需远控时通过 `m16sp` 一键拉起 Xorg `Driver "dummy"`（1920×1080）+ Adreno 640 纯渲染节点（`/dev/dri/renderD128`，`msm.separate_gpu_kms=1`）+ LightDM 自动登录 + RustDesk。
-   - **主动关闭 Bootloader 遗留显示供电**：不仅禁用 `mdss`/`dsi`，同时通过 `0004`（PM8150L WLED5 `default-brightness = <0>` 主动关闭升压）与 `0005`（`qcom-pm8150l-disp-bias` 主动校验并关闭/下拉放电 PM8150L `IBB`/`AB`/`OLEDB`/`LCDB`），杜绝无屏空载漏电与 OVP 风暴。
-3. **PM8150B SMB5 硬件真旁路供电 & 70%–80% 电池保护**
-   - `0003` 为上游 `qcom_smbx` 补入 PM8150B（SMB5）**精确寄存器步进**（`3.60 V + 10 mV/step`、电流 `50 mA/step`，规避 SMB2 换算过压风险），并实现标准 `charge_behaviour`（`auto` / `inhibit-charge` 清零 `0x1042` bit 0 切断电池充放回路同时保持 USBIN 直供 `VPH_PWR`），并保持旁路期间 USBIN 电压/电流 IIO 实时可读。
-   - `0002`（`qcom_fg` PM8150B Gen4）直接同步查询 `pm8150b-charger` 实时状态，确保 `qcom-battery/status` 与 `pm8150b-charger/status` **严格一致**，杜绝旁路状态下误报 `Charging`。
-   - `m16sp-battery-guard` 守护进程每 10 秒巡检并支持三态模式（`auto` 70–80% / `bypass` 强制旁路 / `full` 允许充满 100%）。
-4. **后置主摄按需抓拍（闲置零功耗）+ NFC**
-   - `0006` 移植 SM8150 Titan 175 CAMSS（4 CSIPHY v1.1 / 4 CSID / 4 VFE + `camnoc_axi` 400MHz + VFE genpd 引用计数修复）。
-   - `0007` 编写 Sony IMX586 V4L2 CCI 驱动（4000×3000 10-bit 4-in-1 binning，500ms autosuspend，未抓拍时电源与时钟全为 `disabled / off-0`）。
-   - 轻量 C 抓拍工具 `m16sp-cam-snap` + 常驻按需 HTTP 服务 `m16sp-cam-http`（`:8088`，提供 `/health`、`/snapshot`、`/` 网页预览，闲置零句柄）。
-   - NXP PN553 NFC（`nxp,nxp-nci-i2c`，GPIO 41/47/48 引脚已从原厂 DTB 核实）支持 `rfkill` 开关控制。
-5. **统一控制台脚本 `m16sp`（别名 `meizu`）**
-   - 紧凑单屏 0–9 菜单，所有选项括号内实时显示硬件状态（桌面/RustDesk、充电旁路三态、电量与电流、相机 `:8088`、射频/省电、音量、系统总览、软重启 Fastboot/Recovery）。
+> **结局（2026-12-20）：项目停止，主线 Linux 没有在这台机器上启动成功。**
+> 手机已刷回官方 Flyme 9.21.11.18 beta，正常使用。放弃的原因：SM8150 的 Wi-Fi（WCN3998 / `ath10k_snoc`，依赖厂商固件与校准数据）在主线里很难做到稳定，而 Wi-Fi 对这个"无头服务器"目标又是刚需。
+>
+> 这里留下的不是一份成功教程，而是**在"没有串口、没有可用屏幕、不能拆机"的手机上做早期启动调试的一整套实测数据与工具**——如果你正在同一台（或同 SoC 的）机器上折腾主线内核，希望它能帮你省掉几百次白刷机。
 
 ---
 
-## 目录结构
+## 一、真机验证做到了什么
+
+以下都是**在这台手机上实际刷写并拿回过数据**的（证据在 `tools/harness/evidence/`）：
+
+1. **量到了 bootloader 交接内核那一刻的完整现场（T0）**
+   第一次以只读方式在原厂内核入口插 100 来条指令，把寄存器和系统寄存器写进 ramoops 区，再让原厂内核照常启动进 SHRP（带 adb root 的第三方 recovery），用 `adb` 取回。
+   结果：`SCTLR_EL1 = 0x00c00808`（MMU/Cache/中断全关），`DAIF = 0x3c0`（中断全屏蔽），`x0 = 0x8397b000`（原厂设备树），`MIDR = 0x51df805e`（Kryo 4xx Silver / Cortex-A55 一类），`CNTFRQ = 19.2 MHz`，`SPSEL=1` 用着 SP_EL1 `0x9ba2a110`……完整表见 `docs/FINDINGS.md` §3。
+2. **搭好并跑通了"无屏盲传"实验框架（`tools/harness/`）**
+   不再靠涂屏/拍照：把钩子打进 boot 镜像，现场写 ramoops（`0x9f800000`），原厂内核自己启动进 SHRP，adb 从 `/sys/fs/pstore/console-ramoops-0` 取记录。**全程不需要人按键、不需要拍照。**
+3. **用容错探针（T2，`probe2.S`）把"哪些机器操作在这台机上会死"一项项测了出来**
+   探针自带异常向量，出异常就记下 ESR/FAR/ELR 并跳过，手机必然回得来。用 `--steps` 掩码分组实测：
+   - 安全：`ic iallu`、`tlbi vmalle1`、往 ramoops 区读写、从 ramoops 区取指执行、把栈切到 ramoops 区、4096 行无缓存拷贝（2.26 ms）、短暂放开 `DAIF.A`；
+   - **会卡死：读 / `dc civac` 某些保留区地址**（`hyp_mem`、`xbl_aop_mem`、`smem`、camera/modem region、continuous splash、qseecom、`mzversion`、bootloader 向量表、TTBR0 页表……列表见 `probe2.S` 的 `ADDR_TABLE`）。这解释了 T1 为什么会卡死在魅族 LOGO。
+4. **T1b：完整的 stage 2（写记录 + 校验和 + 内存快照 + 找 blob）在真机跑通并成功回到原厂内核**
+   把 T1 里覆盖到保留区的大范围 `dc` sweep 收窄成"只扫镜像自己"，手机在约 10 秒后自己回到 SHRP，带回 **168,928 字节**记录，`decode_rec.py` 报 **no problems found**，校验和全部对上（`evidence/T1b_record.bin`、`T1b_decoded.txt`）。**"在真机上跑 C 代码、把数据带回来、再原样跳回原厂内核"这条回程已经证明可行。**
+5. **把主线内核的早期故障定位到了具体指令（条码探针阶段，v58）**
+   主线 v7.3.7 在 `__pi_early_map_kernel → __pi_map_range` 的 `ldr x4,[x19]`（LVA `0x4d265d4`）取指时发生 **translation fault, level 1**：`ESR = 0x96000005`、`FAR = 0x1_04f3cf90`、`ELR = 0x822265d4`、`SPSR = 0x600003c5`。按现场寄存器逐指令模拟却复现不出来——这个矛盾**没有解开**（详见 `docs/FINDINGS.md` §6）。
+
+### 没做到的部分（诚实版）
+
+- **主线内核从未启动到第一行日志**。上板过的只有"原厂内核当宿主"的探针；`--host mainline` 的镜像（stop 0 / stop 2）只构建、只过了仿真，从未上板。
+- **Handoff 回程没打通**：T1b 能回到原厂内核，但"把 LZ4 压缩的原厂内核（37 MB）原地解压回来再跳进去"的 H1/H2 都卡死在魅族 LOGO；H3（只解压+校验+计时，然后走 resume 回程）已构建并通过仿真，但项目停止前没有上板。卡死原因未定位，首要怀疑是**无缓存解压 37 MB 太慢**（无 MMU 时每次跨行读 ~330 ns）。
+- **`patches/`、`configs/`、`dts/`、`rootfs-integration/`、`initramfs/`、`.github/workflows/` 全部是"为完整 Debian 无头系统准备好的代码和配置"，从未在真机上运行验证过**（CI 能构建出产物，但内核没启动过）。引用前请自行判断，别当成已验证的成果。
+
+---
+
+## 二、仓库地图
 
 ```text
-├── .github/workflows/
-│   ├── kernel-upstream.yml   # Linux v7.3.7 内核 + DTB + modules + rescue initramfs + boot-rescue.img
-│   └── rootfs.yml            # Debian 13 ARM64 rootfs + m16sp-cam-snap + boot-debian.img + userdata-debian.simg
-├── configs/
-│   └── m16sp.fragment        # SM8150 / Meizu 16s Pro 内核配置片段
-├── dts/
-│   └── sm8150-meizu-m1973.dts # 首个可编译无头 DTS（含 [待真机实测确认] 明确标注）
-├── initramfs/                # 极简 Alpine musl BusyBox 救援 initramfs (/dev/ttyGS0)
-├── patches/                  # 0001–0008 零冲突内核补丁（均通过 Linux v7.3.7 git apply --check）
-├── rootfs-integration/       # Debian 13 集成文件（m16sp、battery-guard、相机 C/HTTP、Wi-Fi 门户、X11 dummy、systemd）
-├── tools/                    # 真机到货备份、固件提取、DTBO 反编译、SHA-256 安全刷写与体检脚本
-└── docs/
-    ├── STAGE1_RESEARCH.md    # 阶段 1 硬件与主线生态调研报告
-    ├── FIRMWARE_MANIFEST.md  # Flyme 原厂固件提取清单
-    └── BRINGUP_CHECKLIST.md  # 阶段 4 到货即刷分步指南与全量体检清单
+├── README.md                 # 本文件：结论 + 仓库导航
+├── docs/
+│   ├── FINDINGS.md           # ★ 所有实测数据、结论、教训、遗留问题（最值得读）
+│   ├── HARNESS.md            # 盲传实验框架怎么工作、怎么重新搭起来
+│   ├── STAGE1_RESEARCH.md    # 早期调研：硬件、主线生态、boot.img 格式
+│   └── FIRMWARE_MANIFEST.md  # Flyme 原厂固件 → Debian firmware 路径清单
+├── tools/
+│   ├── harness/              # ★ 真机验证过的 pstore 盲传框架（build/run/decode/emu/evidence）
+│   ├── backup-partitions.sh  # 原厂分区全量备份
+│   ├── flash-boot-safe.sh    # 带 SHA-256 读回校验的 boot 刷写
+│   ├── extract-stock-firmware.sh / inspect-stock-dtb.sh / device-healthcheck.sh
+│   └── mk-meizu-bootimg.py   # 手工打 boot 镜像（UNCOMPRESSED_IMG 格式）
+├── configs/  dts/  patches/  # 主线内核配置 / 设备树 / 补丁（未真机验证）
+├── initramfs/  rootfs-integration/  # Debian 13 集成（未真机验证）
+└── .github/workflows/        # 内核与 rootfs 的自动构建（只验证了能编出来）
 ```
 
----
+哪部分可信、怎么用：
 
-## 安全与部署铁律
-
-1. **Debian 13 merged-usr 规范**：`/lib` 为指向 `usr/lib` 的符号链接，解压内核模块包**一律解压到 `/usr/`**（`tar -xzf modules.tar.gz -C /usr/`），**严禁**直接解压到 `/`。
-2. **禁止直接操作 `/dev/mem`**：所有时钟、调节器、PMIC 与外设控制一律走标准内核驱动与 sysfs/regulator/power_supply 接口。
-3. **boot 分区安全刷写**：先用 `fastboot -s <SERIAL> boot boot-rescue.img` 非破坏性内存启动验证，确认后再经 `/dev/disk/by-partlabel/boot` 刷写并做全量 SHA-256 读回校验（参见 `tools/flash-boot-safe.sh`）。
-4. **多机防误操作**：宿主机脚本强制传入 `--serial <MEIZU_SERIAL>`，内置拦截保护避免误碰同宿主机其它开发设备。
-5. **仓库无个人凭据**：不提交任何个人 SSH 私钥、Wi-Fi 密码或私有厂商固件二进制；首次登录后请立即修改默认初始密码并写入个人公钥。
+- 想接着调试 → 先读 `docs/FINDINGS.md`，再读 `docs/HARNESS.md` 和 `tools/harness/README.md`。
+- 只有 `tools/harness/` 里的**原厂宿主模式**（`--host stock`，T0/T2/T1b 对应的三条路径）是真机跑通过的状态；其余全部算"参考草稿"。
 
 ---
 
-## 许可证
+## 三、如果你要接着做
 
-- 内核补丁与驱动代码遵循 [GPL-2.0-only](COPYING)。
-- 设备树（DTS）遵循 BSD-3-Clause / GPL-2.0 双许可。
+按优先级：
+
+1. 上板 H3（`--mode resume --check-handoff`）拿到 LZ4 解压/校验的耗时。如果确实慢到几十秒，那么 handoff 卡死就只是"等得不够久"或需要改成流式/分块；如果不是，再查 `st2_handoff` 的进入状态。
+2. 上板 T4（`--host mainline --stop 2`），让框架在 `__primary_switched` 处抓下第一处异常的完整现场（ESR/FAR/ELR、全部通用寄存器、页表快照），把 §6 的矛盾了结。
+3. 修主线的早期映射问题后，再谈 Debian、Wi-Fi（WCN3998）等上层问题——**Wi-Fi 是这项目的硬骨头**，建议先评估固件/校准数据能不能从原厂分区合法提取并在主线驱动上跑稳，再投入。
+
+---
+
+## 四、恢复原厂（给后来者）
+
+这台机在原厂状态下是 A-only 分区、bootloader 已解锁。折腾前先备份原厂 `boot` / `misc` / `dtbo` 分区（`tools/backup-partitions.sh`）。恢复官方系统的实测步骤（2026-12-20 验证通过）：
+
+```bash
+# 手机进 fastboot（长按电源 ~10s 黑屏 → 电源 + 音量下）
+fastboot -s <SERIAL> flash boot   boot.img        # 原厂备份
+fastboot -s <SERIAL> flash misc   misc.img        # 原厂备份
+fastboot -s <SERIAL> flash dtbo   dtbo.img        # 原厂备份
+fastboot -s <SERIAL> flash recovery <带 adb root 的第三方 recovery>.img
+fastboot -s <SERIAL> reboot
+```
+
+- `recovery` 分区里是第三方 recovery（TWRP 3.4.0-0 / SHRP，自带 adb root）；原厂 recovery 没有备份，也没有必要（它不带 adb）。
+- `misc` 只是 bootloader 的"便签纸"（BCB），`dtbo` 是机型硬件描述的叠加层；这两个分区刷错才会出现"不认屏/不认触摸"之类的问题，刷回原厂备份即恢复。
+- `vbmeta`、`bootbak`、`persist`、`modem`、`userdata` 等本项目从未触碰。
+
+---
+
+## 五、许可
+
+内核补丁与驱动代码：GPL-2.0-only。设备树：BSD-3-Clause / GPL-2.0 双许可。仓库不包含任何厂商私有固件二进制、密钥或个人凭据。

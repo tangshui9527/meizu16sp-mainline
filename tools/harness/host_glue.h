@@ -37,7 +37,7 @@ u64 host_mrs(const char *reg);
 void host_park(void);
 void pristine(void);
 void st2_main(u64 reason, struct frame *f);
-void st2_handoff(u64 dtb, u64 sctlr, u64 spsel, u64 sp0, u64 sp1, u64 cpacr);
+void st2_handoff(u64 dtb, u64 sctlr, u64 spsel, u64 sp0, u64 sp1, u64 cpacr, const u64 *sys);
 void st2_resume(struct frame *f);
 
 #endif

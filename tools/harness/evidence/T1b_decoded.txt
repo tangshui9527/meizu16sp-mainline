@@ -1,0 +1,80 @@
+record: 168928 bytes, magic 0x5336314d, stop point 0, build 'T1b'
+STATE (bootloader hand-over):
+   x0        0x000000008397b000  (stock device tree)
+   x1        0x0000000000000000
+   x2        0x0000000000000000
+   x3        0x0000000000000000
+   sctlr     0x0000000000c00808  M=0 C=0 I=0 A=0 SA=1
+   sp        0x000000009ba2a110
+   spsel     0x0000000000000001
+   daif      0x00000000000003c0
+   vbar      0x000000009fc04000
+   ttbr0     0x000000009ff20000
+   ttbr1     0x0000000000000000
+   tcr       0x0000000580803510
+   mair      0x00000000ffbb4400
+   cpacr     0x0000000000300000
+   sp_el0    0x000000009ff14000
+   sp_el1    0x000000009ba2a110
+   mpidr     0x0000000081000000
+   midr      0x0000000000000000
+   ctr       0x0000000084448004  Iline=64 Dline=64
+   cntfrq    0x000000000124f800
+   mmfr0     0x0000000000101122
+   pfr0      0x0000000000000000
+   dczid     0x0000000000000000
+   ccsidr    0x0000000000000000
+   clidr     0x00000000c3000123
+   currentel 0x0000000000000000
+   x19       0x0000000000000000
+   x20       0x0000000000000000
+   x21       0x0000000000000000
+   pad       0x0000000000000000
+LOG  boot block magic=00000000544f4f42
+REGS  mpidr         0x0000000081000000
+REGS  midr          0x0000000051df805e
+REGS  ctr           0x0000000084448004
+REGS  cntfrq        0x000000000124f800
+REGS  id_aa64mmfr0  0x0000000000101122
+REGS  id_aa64pfr0   0x0000000011112222
+REGS  dczid         0x0000000000000004
+REGS  ccsidr_l1     0x0000000070ffe07a
+REGS  clidr         0x00000000c3000123
+REGS  currentel     0x0000000000000004
+LOG  entry x0 (stock dtb)=000000008397b000
+LOG  entry sctlr=0000000000c00808
+LOG  entry sp=000000009ba2a110
+LOG  entry spsel=0000000000000001
+LOG  entry vbar=000000009fc04000
+LOG  entry ttbr0=000000009ff20000
+LOG  entry ttbr1=0000000000000000
+LOG  entry tcr=0000000580803510
+LOG  entry mair=00000000ffbb4400
+LOG  entry cpacr=0000000000300000
+LOG  entry daif=00000000000003c0
+MEM  0x82340000 len 0x10000: 2187 of 8192 words non-zero, sum 0xae588445328342a
+MEM  0x82bf8000 len 0x8000: 4096 of 4096 words non-zero, sum 0x924366fc830d3062
+MEM  0x82bed000 len 0xe000: 7168 of 7168 words non-zero, sum 0xb71f19f11e1205e0
+MEM  0x82b34000 len 0x2000: 1024 of 1024 words non-zero, sum 0x725ecbe43b49ca1d
+MEM  0x823f7000 len 0x100: 32 of 32 words non-zero, sum 0x685d248818d5da94
+MEM  0x8335f000 len 0x100: 30 of 32 words non-zero, sum 0xee94ee275deb7844
+MEM  0x8397b000 len 0x600: 189 of 192 words non-zero, sum 0x7bae0a3ec02bdf7e
+MEM  0x9ba29f00 len 0x400: 91 of 128 words non-zero, sum 0x5dd57d7b23ca00a3
+SUM  [0x80080000..0x823f0000) got 0x40956ecb39de155 nz=3519740  on-device flag 1 want 0x40956ecb39de155
+LOG  image below cave 040956ecb39de155 ok nz=3519740
+SUM  [0x823f0000..0x823f7000) got 0x8fbb8557e97401c nz=2086  on-device flag 2 want 0xffffffffffffffff
+LOG  cave 08fbb8557e97401c info nz=2086
+SUM  [0x823f7000..0x823f7000) got 0x0 nz=0  (empty)
+LOG  image above cave 0000000000000000 ok nz=0
+SUM  [0x823f7000..0x8335f000) got 0xe784d46f45ed59e nz=2019022  on-device flag 1 want 0xe784d46f45ed59e
+LOG  tail 0e784d46f45ed59e ok nz=2019022
+SUM  [0x8335f000..0x8375f000) got 0x52ed91238d94f469 nz=524037  on-device flag 2 want 0xffffffffffffffff
+LOG  ram after blob 52ed91238d94f469 info nz=524037
+LOG  sum ticks=46238616
+FOUND device tree  at 0x8335f000 size 469480
+LOG  found fdt at 000000008335f000 size 469480
+FOUND device tree  at 0x833d19e8 size 173
+LOG  found fdt at 00000000833d19e8 size 173
+LOG  pristine ticks=49883876
+
+no problems found

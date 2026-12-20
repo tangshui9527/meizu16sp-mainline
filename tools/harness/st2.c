@@ -78,12 +78,12 @@ struct frame {
 #endif
 
 #ifdef HOSTTEST
-void st2_handoff(u64 dtb, u64 sctlr, u64 spsel, u64 sp0, u64 sp1, u64 cpacr);
+void st2_handoff(u64 dtb, u64 sctlr, u64 spsel, u64 sp0, u64 sp1, u64 cpacr, const u64 *sys);
 void st2_resume(struct frame *f);
 #else
 /* the MMU is touched only by code that lives in the kernel image (cave.S) */
-#define st2_handoff(dt, sc, ss, s0, s1, cp) \
-	((void (*)(u64, u64, u64, u64, u64, u64))(ST2_PA + 0x800))(dt, sc, ss, s0, s1, cp)
+#define st2_handoff(dt, sc, ss, s0, s1, cp, sy) \
+	((void (*)(u64, u64, u64, u64, u64, u64, const u64 *))(ST2_PA + 0x800))(dt, sc, ss, s0, s1, cp, sy)
 #define st2_resume(fr) ((void (*)(struct frame *))CAVE_RESUME)(fr)
 #endif
 
@@ -546,8 +546,61 @@ static void do_fallback(struct frame *f)
 
 	if (h.out != STOCK_LEN)
 		park();				/* do not jump into an incomplete kernel */
-	st2_handoff(h.dtb, h.sctlr, h.spsel, h.sp0, h.sp1, h.cpacr);
+	{
+		/* the bootloader's own vector / page table registers: T1b showed
+		 * that the stock kernel boots with exactly these values */
+		u64 sys[5];
+		sys[0] = st.vbar;
+		sys[1] = st.ttbr0;
+		sys[2] = st.ttbr1;
+		sys[3] = st.tcr;
+		sys[4] = st.mair;
+		st2_handoff(h.dtb, h.sctlr, h.spsel, h.sp0, h.sp1, h.cpacr, sys);
+	}
 }
+
+#if HANDOFF_CHECK
+/* H3: the handoff rehearsal without the jump. Decode the stock kernel over the
+ * running image exactly like do_fallback does, verify it, record timings, then
+ * return to stage 0 which resumes the kernel the already proven resume way. */
+void st2_check(void)
+{
+	struct handoff h;
+	u64 t, blob;
+	u32 nz;
+
+	h.dtb = 0; h.sctlr = 0; h.spsel = 0; h.sp0 = 0; h.sp1 = 0; h.cpacr = 0;
+	h.out = 0; h.sum = 0; h.ok = 0; h.t_lz4 = 0; h.t_sum = 0; h.cntfrq = 0;
+	h.blob = 0; h.search_ticks = 0;
+	t = rdcnt();
+	blob = find_blob(&h.out);
+	h.search_ticks = rdcnt() - t;
+	h.blob = blob;
+	logx("check: blob", blob);
+	logd("check: search ticks", h.search_ticks);
+	if (!blob) {
+		finalize();
+		return;
+	}
+	t = rdcnt();
+	h.out = (u64)lz4_decode((const u8 *)P(blob + BLOB_HDR), h.out, (u8 *)P(STOCK_PA), STOCK_LEN);
+	h.t_lz4 = rdcnt() - t;
+	t = rdcnt();
+	h.sum = sum_range(STOCK_PA, STOCK_PA + (STOCK_LEN & ~7ull), &nz);
+	h.t_sum = rdcnt() - t;
+	h.ok = (h.out == STOCK_LEN && h.sum == STOCK_SUM);
+	logd("check: lz4 out", h.out);
+	logx("check: sum", h.sum);
+	logx("check: want", STOCK_SUM);
+	logd("check: ok", h.ok);
+	logd("check: lz4 ticks", h.t_lz4);
+	logd("check: sum ticks", h.t_sum);
+	h.cntfrq = MRS(cntfrq_el0);
+	logd("check: cntfrq", h.cntfrq);
+	rec_append(TAG_HANDOFF, &h, sizeof h);
+	finalize();
+}
+#endif
 
 void st2_main(u64 reason, struct frame *f)
 {

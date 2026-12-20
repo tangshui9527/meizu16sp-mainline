@@ -19,5 +19,9 @@ engineering-20191017/
 rescue/
 *.zip
 
-# local, rebuildable working copies of images and tools (see docs/HANDOFF_V2.md)
+# local, rebuildable working copies of images and tools (see docs/HARNESS.md)
 bringup-local/
+
+# extracted SHRP parts (local, rebuildable; see docs/HARNESS.md)
+tools/harness/parts/
+tools/harness/out/

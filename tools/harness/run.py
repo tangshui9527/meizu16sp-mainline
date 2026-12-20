@@ -18,7 +18,8 @@ import subprocess
 import sys
 import time
 
-SERIAL = "973QAEVP9D3HQ"
+# set M16SP_SERIAL to your phone's fastboot serial (the old default 973QAEVP9D3HQ was the original test device)
+SERIAL = os.environ.get("M16SP_SERIAL", "973QAEVP9D3HQ")
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "out")
 ADB = "/opt/homebrew/bin/adb"
